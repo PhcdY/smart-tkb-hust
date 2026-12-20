@@ -1,0 +1,251 @@
+export type Shift = 'morning' | 'afternoon' | 'evening';
+
+export interface Session {
+  day: number; // 2 (Mon) .. 7 (Sat), 8 (Sun)
+  startMin: number; // minutes from 00:00
+  endMin: number;
+  startPeriod: number | null;
+  endPeriod: number | null;
+  shift: Shift;
+  weeksMask: string; // BigInt encoded as hex string for JSON/Worker safety
+  weeksLabel: string;
+  room: string;
+  building: string | null;
+  sessionType: string;
+}
+
+export interface ScheduleUnit {
+  unitId: string;
+  courseCode: string;
+  courseName: string;
+  credits: number;
+  classIds: string[];
+  primaryClassId: string;
+  linkedClassId: string | null;
+  primaryType: string;
+  isLabTrack: boolean;
+  program: string;
+  wave: string;
+  note: string;
+  lecturer: string;
+  teachingType: string;
+  enrolled: number;
+  maxEnroll: number;
+  isFreshman: boolean;
+  sessions: Session[];
+}
+
+export interface CourseInfo {
+  code: string;
+  name: string;
+  credits: number;
+  mainUnits: ScheduleUnit[];
+  labUnits: ScheduleUnit[];
+  hasLinkedClasses: boolean;
+  hasLabTrack: boolean;
+}
+
+export interface CourseIndexItem {
+  code: string;
+  name: string;
+  nameNorm: string;
+  credits: number;
+  mainCount: number;
+  labCount: number;
+  hasLabTrack: boolean;
+}
+
+export interface ParsedDataset {
+  schoolId: string;
+  title: string;
+  semester: string;
+  cohortMax: number | null;
+  programs: string[];
+  waves: string[];
+  courses: Record<string, CourseInfo>;
+  courseList: CourseIndexItem[];
+}
+
+export interface ColumnMapping {
+  courseCode: string;
+  courseName: string;
+  classId: string;
+  linkedClassId: string;
+  classType: string;
+  day: string;
+  timeRange: string;
+  startPeriod: string;
+  endPeriod: string;
+  shift: string;
+  room: string;
+  weeks: string;
+  lecturer: string;
+  credits: string;
+  enrolled: string;
+  maxEnroll: string;
+  program: string;
+  wave: string;
+  status: string;
+  note: string;
+  teachingType: string;
+}
+
+export interface HardConstraints {
+  programs: string[]; // empty = all programs
+  wave: 'ALL' | 'AB' | 'A' | 'B';
+  hideFreshman: boolean;
+  onlyOpenSlots: boolean;
+  allowAltWeeks: boolean;
+  requireLunchBreak: boolean;
+  maxDays: number; // 2..6
+  maxPeriodsPerDay: number; // 4..12
+  minStartMin: number; // e.g. 405 = 06:45
+  maxEndMin: number; // e.g. 1050 = 17:30, 1260 = 21:00
+  halfDayOff: string[]; // "2-am", "6-pm"
+  detailBusy: string[]; // "2-1", "4-3" (1=K1, 2=K2, 3=K3, 4=K4, 5=Evening)
+  useDetailBusy: boolean;
+  excludeTerms: string[];
+  friendClassIds: string[];
+  friendMode: 'soft' | 'hard';
+}
+
+export type SortCriterionKey =
+  | 'fewDays'
+  | 'sleepIn'
+  | 'finishEarly'
+  | 'preferAfternoon'
+  | 'minGaps'
+  | 'lunchBreak'
+  | 'balancedDays'
+  | 'friendMatch'
+  | 'minBuildingSwitch'
+  | 'easyRegister';
+
+export type SortWeights = Record<SortCriterionKey, number>;
+export type SortMode = 'presets' | 'priority' | 'weights';
+export type ScoreBreakdown = Record<SortCriterionKey, number>;
+
+export interface SortPreset {
+  id: string;
+  label: string;
+  weights: SortWeights;
+  isCustom?: boolean;
+}
+
+export interface ScheduleMetrics {
+  days: number;
+  activeDays: number[];
+  kip1Count: number;
+  latestEndMin: number;
+  totalGapMin: number;
+  hasLunchIssue: boolean;
+  buildingSwitches: number;
+  friendMatches: number;
+  friendTotal: number;
+  openSlotAvgPct: number;
+  dailyPeriods: Record<number, number>;
+  totalCredits: number;
+  allClassIds: string[];
+}
+
+export interface RankedSchedule {
+  id: string;
+  units: ScheduleUnit[];
+  score: number;
+  breakdown: ScoreBreakdown;
+  metrics: ScheduleMetrics;
+}
+
+export interface BookmarkedSchedule {
+  id: string;
+  label: string;
+  savedAt: number;
+  schedule: RankedSchedule;
+}
+
+export type ConflictFix =
+  | { type: 'clearHalfDay'; key: string }
+  | { type: 'clearAllBusy' }
+  | { type: 'relaxFriendMode' }
+  | { type: 'clearPin'; courseCode: string }
+  | { type: 'relaxPrograms' }
+  | { type: 'relaxWave' }
+  | { type: 'relaxFreshman' }
+  | { type: 'relaxMaxDays' }
+  | { type: 'relaxMaxPeriods' }
+  | { type: 'relaxTimeBounds' }
+  | { type: 'relaxLunch' }
+  | { type: 'relaxOnlyOpen' }
+  | { type: 'clearExcludeTerms' }
+  | { type: 'clearExcluded' }
+  | { type: 'removeCourse'; courseCode: string }
+  | { type: 'relaxAllSoft' };
+
+export interface ConflictSuggestion {
+  id: string;
+  title: string;
+  detail: string;
+  actionLabel: string;
+  fix: ConflictFix;
+}
+
+export interface ConflictReport {
+  suggestions: ConflictSuggestion[];
+}
+
+export interface SolverInput {
+  courseInfos: CourseInfo[];
+  includeLabCourses: string[];
+  pinnedClasses: Record<string, string>;
+  excludedClasses: string[];
+  constraints: HardConstraints;
+  sortMode: SortMode;
+  weights: SortWeights;
+  priority: [SortCriterionKey, SortCriterionKey, SortCriterionKey];
+  /** How many of the best schedules to keep. The search itself always visits every combination. */
+  topK?: number;
+  /** Optional early stop, only used internally by the conflict explainer. */
+  maxValid?: number;
+  /** Optional early stop, only used internally by the conflict explainer. */
+  timeLimitMs?: number;
+}
+
+export interface SolverProgress {
+  /** Valid schedules found so far. */
+  found: number;
+  /** Share of the search tree already visited, 0..1. */
+  fraction: number;
+  elapsedMs: number;
+  /** Best schedules so far (sent about once a second). */
+  partial?: RankedSchedule[];
+}
+
+export interface SolverOutput {
+  results: RankedSchedule[];
+  /** Distinct timetables scored. A lower bound of all valid ones when `pruned` is true. */
+  totalFound: number;
+  /** The search was stopped early, so the result may not be the true best. */
+  capped: boolean;
+  /** Some branches were skipped because they could not reach the top K (the top K is still exact). */
+  pruned: boolean;
+  elapsedMs: number;
+  conflict: ConflictReport | null;
+  courseCandidateCounts: Record<string, number>;
+}
+
+export interface RawClass {
+  classId: string;
+  linkedClassId: string;
+  courseCode: string;
+  courseName: string;
+  credits: number;
+  classType: string;
+  program: string;
+  wave: string;
+  note: string;
+  lecturer: string;
+  teachingType: string;
+  enrolled: number;
+  maxEnroll: number;
+  sessions: Session[];
+}

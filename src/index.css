@@ -1,0 +1,424 @@
+@import "tailwindcss";
+
+/* Slightly larger type scale: the old 12px base was too small to read comfortably. */
+@theme {
+  --font-sans: "Be Vietnam Pro", system-ui, -apple-system, "Segoe UI", Roboto, sans-serif;
+  --text-xs: 0.8125rem;
+  --text-xs--line-height: 1.25rem;
+  --text-sm: 0.875rem;
+  --text-sm--line-height: 1.375rem;
+  --text-base: 0.9375rem;
+  --text-base--line-height: 1.5rem;
+}
+
+:root {
+  --background: #f4f5f9;
+  --card: #ffffff;
+  --sidebar: #f1f2f6;
+  --foreground: #111827;
+  --muted-foreground: #5b6474;
+  --placeholder: #8a93a3;
+  --border: #e6e8ef;
+  --border-strong: #dadde6;
+  --primary: #3346d3;
+  --primary-hover: #2939b8;
+  --primary-soft: #eef0fd;
+  --primary-foreground: #ffffff;
+  --secondary: #f1f2f6;
+  --secondary-foreground: #1c2430;
+  --link: #3346d3;
+  --brand: #c8102e;
+  --success: #157f4c;
+  --success-soft: #e7f6ee;
+  --warning: #8a4b00;
+  --warning-soft: #fff4e0;
+  --error: #b42318;
+  --error-soft: #fdecea;
+  --lunch: #fbf6e9;
+  --lunch-foreground: #7a5a12;
+  --shadow-card: 0 1px 2px rgba(16, 24, 40, 0.05);
+  --shadow-pop: 0 12px 32px rgba(16, 24, 40, 0.16);
+  --course-1: #3b82f6;
+  --course-2: #14b8a6;
+  --course-3: #a855f7;
+  --course-4: #f97316;
+  --course-5: #f43f5e;
+  --course-6: #6366f1;
+  --course-7: #0ea5e9;
+  --course-8: #22c55e;
+  --course-tint: 14%;
+  --course-ink-mix: #000000;
+  --course-ink-amount: 62%;
+}
+
+.dark {
+  --background: #0e1116;
+  --card: #161a22;
+  --sidebar: #12161d;
+  --foreground: #e8edf4;
+  --muted-foreground: #a0a9b8;
+  --placeholder: #6b7585;
+  --border: #252c38;
+  --border-strong: #323a48;
+  --primary: #7d8cf5;
+  --primary-hover: #95a2f8;
+  --primary-soft: #222a52;
+  --primary-foreground: #0b1020;
+  --secondary: #1f2530;
+  --secondary-foreground: #dce3ec;
+  --link: #95a2f8;
+  --brand: #e2334f;
+  --success: #4cc98d;
+  --success-soft: #133325;
+  --warning: #f0b45a;
+  --warning-soft: #3a2a10;
+  --error: #f47a70;
+  --error-soft: #3d1a17;
+  --lunch: #2a2516;
+  --lunch-foreground: #e6c977;
+  --shadow-card: 0 1px 2px rgba(0, 0, 0, 0.4);
+  --shadow-pop: 0 16px 40px rgba(0, 0, 0, 0.55);
+  --course-1: #60a5fa;
+  --course-2: #2dd4bf;
+  --course-3: #c084fc;
+  --course-4: #fb923c;
+  --course-5: #fb7185;
+  --course-6: #818cf8;
+  --course-7: #38bdf8;
+  --course-8: #4ade80;
+  --course-tint: 18%;
+  --course-ink-mix: #ffffff;
+  --course-ink-amount: 70%;
+}
+
+* {
+  box-sizing: border-box;
+}
+
+html,
+body,
+#root {
+  min-height: 100%;
+  margin: 0;
+  padding: 0;
+}
+
+body {
+  background-color: var(--background);
+  color: var(--foreground);
+  font-family: var(--font-sans);
+  font-size: 15px;
+  -webkit-font-smoothing: antialiased;
+}
+
+button,
+input,
+select,
+textarea {
+  font-family: inherit;
+}
+
+/* Class ids and times read better in the UI font with fixed-width digits than in a code font. */
+.font-mono {
+  font-family: var(--font-sans);
+  font-variant-numeric: tabular-nums;
+  letter-spacing: 0.01em;
+}
+
+.tabular-nums {
+  font-variant-numeric: tabular-nums;
+}
+
+.no-scrollbar::-webkit-scrollbar {
+  display: none;
+}
+
+.no-scrollbar {
+  -ms-overflow-style: none;
+  scrollbar-width: none;
+}
+
+:focus-visible {
+  outline: 2px solid var(--primary);
+  outline-offset: 2px;
+}
+
+@layer components {
+.card {
+  background: var(--card);
+  border: 1px solid var(--border);
+  border-radius: 16px;
+  box-shadow: var(--shadow-card);
+}
+
+.btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 8px;
+  height: 40px;
+  padding: 0 14px;
+  border-radius: 10px;
+  font-size: 14px;
+  font-weight: 500;
+  white-space: nowrap;
+  cursor: pointer;
+  transition: background-color 120ms ease, border-color 120ms ease, color 120ms ease, opacity 120ms ease;
+}
+
+.btn:disabled {
+  opacity: 0.45;
+  cursor: not-allowed;
+}
+
+.btn-secondary {
+  border: 1px solid var(--border-strong);
+  background: var(--card);
+  color: var(--foreground);
+}
+
+.btn-secondary:hover:not(:disabled) {
+  background: var(--secondary);
+}
+
+.btn-primary {
+  border: 1px solid transparent;
+  background: var(--primary);
+  color: var(--primary-foreground);
+  font-weight: 600;
+}
+
+.btn-primary:hover:not(:disabled) {
+  background: var(--primary-hover);
+}
+
+.btn-ghost {
+  border: 1px solid transparent;
+  background: transparent;
+  color: var(--muted-foreground);
+}
+
+.btn-ghost:hover:not(:disabled) {
+  background: var(--secondary);
+  color: var(--foreground);
+}
+
+.btn-icon {
+  width: 40px;
+  padding: 0;
+}
+
+.chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 2px 8px;
+  border-radius: 999px;
+  font-size: 12.5px;
+  font-weight: 500;
+  line-height: 1.4;
+  white-space: nowrap;
+}
+
+.chip-success {
+  background: var(--success-soft);
+  color: var(--success);
+}
+
+.chip-warning {
+  background: var(--warning-soft);
+  color: var(--warning);
+}
+
+.chip-error {
+  background: var(--error-soft);
+  color: var(--error);
+}
+
+.chip-primary {
+  background: var(--primary-soft);
+  color: var(--primary);
+}
+
+.chip-neutral {
+  background: var(--secondary);
+  color: var(--muted-foreground);
+}
+
+.field {
+  width: 100%;
+  height: 40px;
+  padding: 0 12px;
+  border-radius: 10px;
+  border: 1px solid var(--border-strong);
+  background: var(--card);
+  color: var(--foreground);
+  font-size: 14px;
+}
+
+.field:focus {
+  outline: none;
+  border-color: var(--primary);
+  box-shadow: 0 0 0 3px var(--primary-soft);
+}
+
+.segmented {
+  display: flex;
+  gap: 4px;
+  padding: 4px;
+  border-radius: 12px;
+  background: var(--secondary);
+}
+
+.segmented > button {
+  flex: 1;
+  height: 34px;
+  padding: 0 10px;
+  border-radius: 9px;
+  border: none;
+  background: transparent;
+  color: var(--muted-foreground);
+  font-size: 14px;
+  cursor: pointer;
+  white-space: nowrap;
+}
+
+.segmented > button[aria-pressed="true"] {
+  background: var(--card);
+  color: var(--foreground);
+  font-weight: 600;
+  box-shadow: 0 1px 2px rgba(16, 24, 40, 0.14);
+}
+
+}
+
+.modal-backdrop {
+  background-color: rgba(15, 18, 30, 0.45);
+}
+
+.drawer-panel {
+  transform: translateX(100%);
+  transition: transform 220ms cubic-bezier(0.22, 1, 0.36, 1);
+}
+
+.drawer-panel.is-open {
+  transform: translateX(0);
+}
+
+@layer components {
+/* Course-coloured calendar blocks: a soft tint of the course colour with dark ink of the same hue. */
+.course-block {
+  background: color-mix(in srgb, var(--c) var(--course-tint), var(--card));
+  border: 1px solid color-mix(in srgb, var(--c) 38%, var(--card));
+  color: var(--foreground);
+  transition: box-shadow 120ms ease, transform 120ms ease, opacity 250ms ease, filter 250ms ease;
+}
+
+/* A class that does not run every week of the term (labs, odd/even weeks): striped + dashed. */
+.course-block.is-partial,
+.legend-partial {
+  background:
+    repeating-linear-gradient(
+      -45deg,
+      color-mix(in srgb, var(--c, var(--primary)) 16%, transparent) 0 6px,
+      transparent 6px 12px
+    ),
+    color-mix(in srgb, var(--c, var(--primary)) var(--course-tint), var(--card));
+  border: 1.5px dashed color-mix(in srgb, var(--c, var(--primary)) 60%, var(--card));
+}
+
+/* Week view: the class has no lesson in the chosen week. */
+.course-block.is-off-week {
+  opacity: 0.22;
+  filter: grayscale(1);
+}
+
+/* Week view: the class meets this week although it does not every week, so draw attention once. */
+.course-block.is-week-only {
+  animation: week-flash 900ms ease-out 1;
+}
+
+@keyframes week-flash {
+  0% {
+    box-shadow: 0 0 0 0 color-mix(in srgb, var(--c) 70%, transparent);
+    transform: scale(1.03);
+  }
+  100% {
+    box-shadow: 0 0 0 10px transparent;
+    transform: scale(1);
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .course-block.is-week-only {
+    animation: none;
+  }
+}
+
+.course-block:hover {
+  box-shadow: 0 4px 14px rgba(16, 24, 40, 0.12);
+  z-index: 20;
+}
+
+.course-block.is-active {
+  outline: 2px solid var(--primary);
+  outline-offset: 1px;
+  box-shadow: 0 6px 18px rgba(51, 70, 211, 0.22);
+  z-index: 22;
+}
+
+.course-ink {
+  color: color-mix(in srgb, var(--c) var(--course-ink-amount), var(--course-ink-mix));
+}
+
+.course-dot {
+  background: var(--c);
+}
+
+.off-cell {
+  background: repeating-linear-gradient(135deg, var(--secondary) 0 6px, var(--background) 6px 12px);
+}
+
+.cal-lines {
+  background-image: linear-gradient(to bottom, var(--border) 1px, transparent 1px);
+}
+
+.busy-cell {
+  user-select: none;
+  -webkit-user-select: none;
+  touch-action: none;
+}
+
+}
+
+@keyframes pop-in {
+  from {
+    opacity: 0;
+    transform: translateY(4px) scale(0.98);
+  }
+}
+
+.pop-in {
+  animation: pop-in 140ms ease-out;
+}
+
+@keyframes toast-in {
+  from {
+    opacity: 0;
+    transform: translateY(12px);
+  }
+}
+
+.toast-in {
+  animation: toast-in 180ms ease-out;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .pop-in,
+  .toast-in {
+    animation: none;
+  }
+  .drawer-panel {
+    transition: none;
+  }
+}

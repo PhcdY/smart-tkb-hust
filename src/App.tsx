@@ -1,0 +1,135 @@
+import { lazy, Suspense, useEffect, useState } from 'react';
+import { useSchedulerStore } from './store/useSchedulerStore';
+import { Header } from './components/Header';
+import { SetupView } from './components/SetupView';
+import { ScheduleView } from './components/ScheduleView';
+import { Drawer } from './components/Drawer';
+import { CourseDetailDrawer } from './components/CourseDetailDrawer';
+import { InsightsDrawer } from './components/InsightsDrawer';
+import { SortStudioDrawer } from './components/SortStudioDrawer';
+import { AssistantDrawerBody, AssistantDrawerFooter } from './components/AssistantDrawer';
+import { CompareModal } from './components/modals/CompareModal';
+import { ExportPngModal } from './components/modals/ExportPngModal';
+import { Toast } from './components/Toast';
+import { ReplaceClassDrawer } from './components/ReplaceClassDrawer';
+import type { RankedSchedule, ScheduleUnit } from './core/types';
+
+// The Excel parser (xlsx) is large and only needed when uploading, so load it on demand.
+const UploadExcelModal = lazy(() =>
+  import('./components/modals/UploadExcelModal').then((m) => ({ default: m.UploadExcelModal }))
+);
+
+type DrawerState =
+  | { type: 'course'; code: string }
+  | { type: 'insights' }
+  | { type: 'sort'; tab: 'presets' | 'priority' | 'weights' }
+  | { type: 'chat' }
+  | { type: 'replace'; unit: ScheduleUnit; schedule: RankedSchedule }
+  | null;
+
+export default function App() {
+  const loadDefaultDataset = useSchedulerStore((s) => s.loadDefaultDataset);
+  const dataset = useSchedulerStore((s) => s.dataset);
+  const step = useSchedulerStore((s) => s.step);
+  const theme = useSchedulerStore((s) => s.theme);
+  const results = useSchedulerStore((s) => s.results);
+  const currentIdx = useSchedulerStore((s) => s.currentIdx);
+
+  const [drawer, setDrawer] = useState<DrawerState>(null);
+  const [uploadOpen, setUploadOpen] = useState(false);
+  const [compareOpen, setCompareOpen] = useState(false);
+  const [pngOpen, setPngOpen] = useState(false);
+  const [chatInput, setChatInput] = useState('');
+
+  useEffect(() => {
+    loadDefaultDataset();
+  }, [loadDefaultDataset]);
+
+  useEffect(() => {
+    document.documentElement.classList.toggle('dark', theme === 'dark');
+  }, [theme]);
+
+  const currentSchedule = results[currentIdx];
+
+  let drawerTitle = '';
+  let drawerSubtitle = '';
+  if (drawer?.type === 'course') {
+    const info = dataset?.courses[drawer.code];
+    drawerTitle = info ? `${info.code} · ${info.name}` : drawer.code;
+    drawerSubtitle = info ? `${info.credits} tín chỉ · ${info.mainUnits.length} lớp chính` : '';
+  } else if (drawer?.type === 'insights') {
+    drawerTitle = `Đánh giá phương án ${currentIdx + 1}`;
+    drawerSubtitle = currentSchedule ? `${currentSchedule.score}/100 điểm · ${currentSchedule.metrics.totalCredits} TC` : '';
+  } else if (drawer?.type === 'sort') {
+    drawerTitle = 'Tiêu chí chấm điểm';
+    drawerSubtitle = 'Chọn mẫu có sẵn, thứ tự ưu tiên hoặc tự kéo trọng số';
+  } else if (drawer?.type === 'replace') {
+    drawerTitle = `Tìm lớp thay thế · ${drawer.unit.courseCode}`;
+    drawerSubtitle = drawer.unit.courseName;
+  } else if (drawer?.type === 'chat') {
+    drawerTitle = 'Trợ lý TKB';
+    drawerSubtitle = 'Điều chỉnh lịch bằng câu lệnh tiếng Việt ngắn gọn';
+  }
+
+  return (
+    <div className="min-h-screen flex flex-col bg-[var(--background)] text-[var(--foreground)]">
+      <Header
+        onOpenUpload={() => setUploadOpen(true)}
+        onOpenCompare={() => setCompareOpen(true)}
+        onOpenChat={() => setDrawer({ type: 'chat' })}
+      />
+
+      {step === 1 ? (
+        <SetupView onOpenCourseDetail={(code) => setDrawer({ type: 'course', code })} />
+      ) : (
+        <ScheduleView
+          onOpenInsights={() => setDrawer({ type: 'insights' })}
+          onOpenSort={() => setDrawer({ type: 'sort', tab: 'presets' })}
+          onOpenExportPng={() => setPngOpen(true)}
+          onOpenCourseDetail={(code) => setDrawer({ type: 'course', code })}
+          onClassFull={(unit, schedule) => setDrawer({ type: 'replace', unit, schedule })}
+        />
+      )}
+
+      <Drawer
+        open={drawer !== null}
+        title={drawerTitle}
+        subtitle={drawerSubtitle}
+        onClose={() => setDrawer(null)}
+        footer={
+          drawer?.type === 'chat' ? (
+            <AssistantDrawerFooter input={chatInput} setInput={setChatInput} />
+          ) : undefined
+        }
+      >
+        {drawer?.type === 'course' && <CourseDetailDrawer courseCode={drawer.code} />}
+        {drawer?.type === 'insights' && (
+          <InsightsDrawer onOpenTuneWeights={() => setDrawer({ type: 'sort', tab: 'weights' })} />
+        )}
+        {drawer?.type === 'sort' && (
+          <SortStudioDrawer initialTab={drawer.tab} onApplied={() => setDrawer(null)} />
+        )}
+        {drawer?.type === 'chat' && <AssistantDrawerBody />}
+        {drawer?.type === 'replace' && (
+          <ReplaceClassDrawer
+            key={drawer.unit.unitId}
+            fullUnit={drawer.unit}
+            scheduleUnits={drawer.schedule.units}
+            baseScore={drawer.schedule.score}
+            baseDays={drawer.schedule.metrics.days}
+            onDone={() => setDrawer(null)}
+          />
+        )}
+      </Drawer>
+
+      {uploadOpen && (
+        <Suspense fallback={null}>
+          <UploadExcelModal open={uploadOpen} onClose={() => setUploadOpen(false)} />
+        </Suspense>
+      )}
+      <CompareModal open={compareOpen} onClose={() => setCompareOpen(false)} />
+      <ExportPngModal open={pngOpen} onClose={() => setPngOpen(false)} />
+      <Toast />
+    </div>
+  );
+}
