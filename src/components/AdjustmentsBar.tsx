@@ -1,6 +1,7 @@
 import { useMemo } from 'react';
-import { EyeOff, Pin, RotateCcw, X } from 'lucide-react';
+import { Clock, EyeOff, Pin, RotateCcw, ShieldCheck, X } from 'lucide-react';
 import { useSchedulerStore } from '../store/useSchedulerStore';
+import { formatMinutes } from '../core/parser/weekTimeParser';
 
 /**
  * Always-visible list of the manual changes that shape the schedule (pinned classes, hidden or full
@@ -11,8 +12,12 @@ export function AdjustmentsBar() {
   const selectedCourses = useSchedulerStore((s) => s.selectedCourses);
   const pinnedClasses = useSchedulerStore((s) => s.pinnedClasses);
   const excludedClasses = useSchedulerStore((s) => s.excludedClasses);
+  const exceptClassIds = useSchedulerStore((s) => s.constraints.exceptClassIds);
+  const blockedTimeRanges = useSchedulerStore((s) => s.constraints.blockedTimeRanges);
   const unpinClass = useSchedulerStore((s) => s.unpinClass);
   const restoreClass = useSchedulerStore((s) => s.restoreClass);
+  const removeExceptClassId = useSchedulerStore((s) => s.removeExceptClassId);
+  const removeBlockedTimeRange = useSchedulerStore((s) => s.removeBlockedTimeRange);
   const resetAdjustments = useSchedulerStore((s) => s.resetAdjustments);
 
   // Class id -> course code, for the hidden classes (they are stored as bare ids).
@@ -33,7 +38,7 @@ export function AdjustmentsBar() {
 
   const pins = Object.entries(pinnedClasses).filter(([key]) => selectedCourses.includes(key.split(':')[0]));
   const hidden = excludedClasses;
-  if (pins.length === 0 && hidden.length === 0) return null;
+  if (pins.length === 0 && hidden.length === 0 && exceptClassIds.length === 0 && blockedTimeRanges.length === 0) return null;
 
   return (
     <section aria-label="Điều chỉnh đang áp dụng" className="card px-4 py-3 flex flex-wrap items-center gap-2">
@@ -79,14 +84,50 @@ export function AdjustmentsBar() {
           </span>
         );
       })}
-      <button
-        type="button"
-        onClick={resetAdjustments}
-        className="ml-auto flex items-center gap-1.5 text-[13px] font-medium text-[var(--link)] hover:underline cursor-pointer"
-      >
-        <RotateCcw size={14} />
-        Đặt lại tất cả
-      </button>
+      {exceptClassIds.map((classId) => (
+        <span key={`exc-${classId}`} className="chip chip-success h-8 pl-2.5 pr-1 gap-1.5">
+          <ShieldCheck size={13} />
+          <span>
+            Lớp <b className="tabular-nums">{classId}</b> được miễn luật giờ
+          </span>
+          <button
+            type="button"
+            onClick={() => removeExceptClassId(classId)}
+            aria-label={`Bỏ miễn luật giờ cho lớp ${classId}`}
+            title="Bỏ miễn luật giờ"
+            className="w-6 h-6 rounded-full grid place-items-center hover:bg-black/10 cursor-pointer"
+          >
+            <X size={13} />
+          </button>
+        </span>
+      ))}
+      {blockedTimeRanges.map((r, idx) => (
+        <span key={`br-${r.day}-${r.startMin}-${r.endMin}-${idx}`} className="chip chip-warning h-8 pl-2.5 pr-1 gap-1.5">
+          <Clock size={13} />
+          <span className="tabular-nums">
+            T{r.day} bận {formatMinutes(r.startMin)}–{formatMinutes(r.endMin)}
+          </span>
+          <button
+            type="button"
+            onClick={() => removeBlockedTimeRange(idx)}
+            aria-label={`Xóa khung giờ bận T${r.day} ${formatMinutes(r.startMin)} đến ${formatMinutes(r.endMin)}`}
+            title="Xóa khung giờ bận"
+            className="w-6 h-6 rounded-full grid place-items-center hover:bg-black/10 cursor-pointer"
+          >
+            <X size={13} />
+          </button>
+        </span>
+      ))}
+      {(pins.length > 0 || hidden.length > 0) && (
+        <button
+          type="button"
+          onClick={resetAdjustments}
+          className="ml-auto flex items-center gap-1.5 text-[13px] font-medium text-[var(--link)] hover:underline cursor-pointer"
+        >
+          <RotateCcw size={14} />
+          Đặt lại tất cả
+        </button>
+      )}
     </section>
   );
 }

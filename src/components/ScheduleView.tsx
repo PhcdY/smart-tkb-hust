@@ -17,11 +17,13 @@ import { useSchedulerStore } from '../store/useSchedulerStore';
 import { formatMinutes } from '../core/parser/weekTimeParser';
 import { formatClassIds } from '../core/export/copyClassIds';
 import { downloadIcsFile } from '../core/export/icsExporter';
-import { SORT_PRESETS } from '../core/scoring/scoreEngine';
+import { SORT_CRITERIA, SORT_PRESETS, levelOf } from '../core/scoring/scoreEngine';
 import type { RankedSchedule, ScheduleUnit, Session } from '../core/types';
 import { BlockPopover, type SelectedBlock } from './BlockPopover';
 import { SearchCoverage, SearchLimitSelect, SearchProgress } from './SearchStatus';
 import { AdjustmentsBar } from './AdjustmentsBar';
+import { DiagnosticsBar } from './DiagnosticsBar';
+import { diagnose, type Issue } from '../core/assistant/diagnostics';
 import {
   courseColor,
   dayLong,
@@ -43,6 +45,7 @@ interface ScheduleViewProps {
   onOpenExportPng: () => void;
   onOpenCourseDetail: (code: string) => void;
   onClassFull: (unit: ScheduleUnit, schedule: RankedSchedule) => void;
+  onFixIssue: (issue: Issue) => void;
 }
 
 const HOUR_PX = 64;
@@ -135,6 +138,7 @@ export function ScheduleView({
   onOpenExportPng,
   onOpenCourseDetail,
   onClassFull,
+  onFixIssue,
 }: ScheduleViewProps) {
   const results = useSchedulerStore((s) => s.results);
   const totalFound = useSchedulerStore((s) => s.totalFound);
@@ -147,6 +151,11 @@ export function ScheduleView({
   const sortMode = useSchedulerStore((s) => s.sortMode);
   const activePresetId = useSchedulerStore((s) => s.activePresetId);
   const customPresets = useSchedulerStore((s) => s.customPresets);
+  const weights = useSchedulerStore((s) => s.weights);
+  const constraints = useSchedulerStore((s) => s.constraints);
+  const preview = useSchedulerStore((s) => s.preview);
+  const setPreview = useSchedulerStore((s) => s.setPreview);
+  const applyProposal = useSchedulerStore((s) => s.applyProposal);
   const applyPreset = useSchedulerStore((s) => s.applyPreset);
   const setStep = useSchedulerStore((s) => s.setStep);
   const bookmarks = useSchedulerStore((s) => s.bookmarks);
@@ -158,22 +167,40 @@ export function ScheduleView({
   const applyConflictFix = useSchedulerStore((s) => s.applyConflictFix);
 
   const [exportOpen, setExportOpen] = useState(false);
+  const [presetMenuOpen, setPresetMenuOpen] = useState(false);
   const [visibleCount, setVisibleCount] = useState(PAGE_SIZE);
   const [selected, setSelected] = useState<{ block: SelectedBlock; pos: React.CSSProperties } | null>(null);
   const [viewWeek, setViewWeek] = useState<number | null>(null);
   const [playingWeeks, setPlayingWeeks] = useState(false);
   const exportRef = useRef<HTMLDivElement>(null);
+  const presetMenuRef = useRef<HTMLDivElement>(null);
   const calBodyRef = useRef<HTMLDivElement>(null);
   const activeItemRef = useRef<HTMLButtonElement>(null);
 
   const currentSchedule = results[currentIdx] || null;
+  const displaySchedule = preview ? preview.proposal.schedule : currentSchedule;
+  const previewChangedSet = useMemo(
+    () => new Set(preview ? preview.proposal.changedCourses : []),
+    [preview]
+  );
+  const issues = useMemo(
+    () => diagnose(currentSchedule, constraints, weights),
+    [currentSchedule, constraints, weights]
+  );
   const best = results[0];
   const isBookmarked = currentSchedule ? bookmarks.some((b) => b.id === currentSchedule.id) : false;
   const bookmarkedIds = useMemo(() => new Set(bookmarks.map((b) => b.id)), [bookmarks]);
 
   const allPresets = [...SORT_PRESETS, ...customPresets];
-  const activePreset = sortMode === 'presets' ? allPresets.find((p) => p.id === activePresetId) : undefined;
-  const sortLabel = activePreset ? activePreset.label : sortMode === 'priority' ? 'Ưu tiên 1-2-3' : 'Tùy chỉnh';
+  const exactPreset = allPresets.find((p) =>
+    SORT_CRITERIA.every((c) => levelOf(weights[c.key] ?? 0) === levelOf(p.weights[c.key] ?? 0))
+  );
+  const activePreset = exactPreset || (sortMode === 'presets' ? allPresets.find((p) => p.id === activePresetId) : undefined);
+  const sortLabel = exactPreset ? exactPreset.label : activePreset ? `Tùy chỉnh (từ ${activePreset.label})` : 'Tùy chỉnh';
+  const topChips = SORT_CRITERIA.map((c) => ({ c, lvl: levelOf(weights[c.key] ?? 0) }))
+    .filter((x) => x.lvl >= 65 && x.c.key !== 'timeMatrix')
+    .sort((a, b) => b.lvl - a.lvl)
+    .slice(0, 3);
 
   const closePopover = useCallback(() => setSelected(null), []);
 
@@ -182,15 +209,20 @@ export function ScheduleView({
     const onDown = (e: MouseEvent) => {
       const t = e.target as HTMLElement;
       if (exportRef.current && !exportRef.current.contains(t)) setExportOpen(false);
+      if (presetMenuRef.current && !presetMenuRef.current.contains(t)) setPresetMenuOpen(false);
       if (!t.closest('[data-block-popover]') && !t.closest('[data-cal-block]')) setSelected(null);
     };
     document.addEventListener('mousedown', onDown);
     return () => document.removeEventListener('mousedown', onDown);
   }, []);
 
-  // ← / → to flip between plans.
+  // ← / → to flip between plans; Esc cancels preview.
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
+      if (e.key === 'Escape' && preview) {
+        setPreview(null);
+        return;
+      }
       if (isTypingTarget(e.target) || e.altKey || e.ctrlKey || e.metaKey) return;
       if (document.querySelector('[role="dialog"][aria-modal="true"]:not([aria-hidden="true"])')) return;
       if (e.key === 'ArrowRight') setCurrentIdx(currentIdx + 1);
@@ -198,7 +230,7 @@ export function ScheduleView({
     };
     window.addEventListener('keydown', onKey);
     return () => window.removeEventListener('keydown', onKey);
-  }, [currentIdx, setCurrentIdx]);
+  }, [currentIdx, setCurrentIdx, preview, setPreview]);
 
   useEffect(() => {
     setSelected(null);
@@ -212,21 +244,21 @@ export function ScheduleView({
 
   // Time axis
   const days = useMemo(() => {
-    const hasSunday = currentSchedule?.units.some((u) => u.sessions.some((s) => s.day === 8));
+    const hasSunday = displaySchedule?.units.some((u) => u.sessions.some((s) => s.day === 8));
     return hasSunday ? [...WEEK_DAYS, 8] : WEEK_DAYS;
-  }, [currentSchedule]);
+  }, [displaySchedule]);
   // Weeks of the term in which this timetable has classes, and which blocks skip some of them.
-  const termWeeks = useMemo(() => (currentSchedule ? scheduleWeeks(currentSchedule.units) : []), [currentSchedule]);
+  const termWeeks = useMemo(() => (displaySchedule ? scheduleWeeks(displaySchedule.units) : []), [displaySchedule]);
   const week = viewWeek !== null && termWeeks.includes(viewWeek) ? viewWeek : null;
   const partialCount = useMemo(() => {
-    if (!currentSchedule) return 0;
+    if (!displaySchedule) return 0;
     let n = 0;
-    for (const day of days) for (const it of layoutDay(currentSchedule, day)) {
+    for (const day of days) for (const it of layoutDay(displaySchedule, day)) {
       if (partialWeeksLabel(maskWeeks(it.session.weeksMask), termWeeks)) n++;
     }
     return n;
-  }, [currentSchedule, days, termWeeks]);
-  const latestEnd = currentSchedule?.metrics.latestEndMin ?? 0;
+  }, [displaySchedule, days, termWeeks]);
+  const latestEnd = displaySchedule?.metrics.latestEndMin ?? 0;
   const minMin = 390; // 06:30
   const maxMin = latestEnd > 1080 ? Math.min(1320, Math.ceil(latestEnd / 60) * 60 + 30) : 1080;
   const gridHeight = ((maxMin - minMin) / 60) * HOUR_PX;
@@ -315,11 +347,11 @@ export function ScheduleView({
   const visible = results.slice(0, visibleCount);
 
   return (
-    <div className="flex-1 flex flex-wrap gap-6 items-start px-4 sm:px-8 pt-6 pb-10">
+    <div className="flex-1 grid grid-cols-1 lg:grid-cols-[240px_minmax(0,1fr)] xl:grid-cols-[270px_minmax(0,1fr)] gap-5 items-start px-4 sm:px-6 pt-6 pb-10">
       {/* ── Plan list ── */}
       <aside
         aria-label="Các phương án"
-        className="card flex-[0_1_300px] min-w-[260px] p-4 flex flex-col gap-3 lg:sticky lg:top-[84px] lg:max-h-[calc(100vh-108px)]"
+        className="card min-w-0 p-4 flex flex-col gap-3 lg:sticky lg:top-[84px] lg:max-h-[calc(100vh-108px)]"
       >
         <div className="flex items-baseline justify-between gap-2">
           <h2 className="m-0 text-[17px] font-bold">Phương án</h2>
@@ -328,25 +360,63 @@ export function ScheduleView({
           </span>
         </div>
         {solving && <SearchProgress compact />}
-        <label className="flex flex-col gap-1.5">
-          <span className="text-[13px] text-[var(--muted-foreground)]">Xếp hạng theo</span>
-          <select
-            value={activePreset ? activePreset.id : '__custom'}
-            onChange={(e) => {
-              if (e.target.value === '__open') onOpenSort();
-              else if (e.target.value !== '__custom') applyPreset(e.target.value);
-            }}
-            className="field font-medium cursor-pointer"
-          >
-            {allPresets.map((p) => (
-              <option key={p.id} value={p.id}>
-                {p.label}
-              </option>
-            ))}
-            {!activePreset && <option value="__custom">{sortLabel}</option>}
-            <option value="__open">Tự chỉnh tiêu chí…</option>
-          </select>
-        </label>
+        {/* Active preferences summary */}
+        <div className="space-y-2 rounded-xl border border-[var(--border)] bg-[var(--background)] p-2.5" ref={presetMenuRef}>
+          <div className="flex items-center justify-between gap-2">
+            <span className="text-xs text-[var(--muted-foreground)]">Đang ưu tiên:</span>
+            <button
+              type="button"
+              onClick={onOpenSort}
+              className="text-xs font-semibold text-[var(--link)] hover:underline cursor-pointer"
+            >
+              Chỉnh
+            </button>
+          </div>
+          <div className="relative">
+            <button
+              type="button"
+              onClick={() => setPresetMenuOpen((v) => !v)}
+              aria-expanded={presetMenuOpen}
+              aria-haspopup="menu"
+              className="w-full h-9 px-3 rounded-lg border border-[var(--border-strong)] bg-[var(--card)] hover:bg-[var(--secondary)] text-sm font-semibold flex items-center justify-between gap-2 cursor-pointer"
+            >
+              <span className="truncate">{exactPreset ? exactPreset.label : sortLabel}</span>
+              <ChevronDown size={15} className="text-[var(--muted-foreground)] shrink-0" />
+            </button>
+            {presetMenuOpen && (
+              <div role="menu" className="absolute left-0 right-0 mt-1 card rounded-xl shadow-[var(--shadow-pop)] p-1 z-30 pop-in max-h-60 overflow-y-auto">
+                {allPresets.map((p) => (
+                  <button
+                    key={p.id}
+                    type="button"
+                    role="menuitem"
+                    onClick={() => {
+                      applyPreset(p.id);
+                      setPresetMenuOpen(false);
+                    }}
+                    className={`w-full text-left px-2.5 py-2 rounded-lg text-sm cursor-pointer hover:bg-[var(--secondary)] ${
+                      exactPreset?.id === p.id ? 'bg-[var(--primary-soft)] text-[var(--primary)] font-semibold' : ''
+                    }`}
+                  >
+                    {p.label}
+                  </button>
+                ))}
+              </div>
+            )}
+          </div>
+          {topChips.length > 0 && (
+            <div className="flex flex-wrap gap-1">
+              {topChips.map(({ c, lvl }) => (
+                <span key={c.key} className="chip chip-neutral text-[11px] px-2 py-0.5">
+                  <span className="text-[var(--primary)] tracking-tighter" aria-hidden="true">
+                    {lvl === 100 ? '●●●' : '●●'}
+                  </span>
+                  {c.label.replace(' (06:45)', '').replace(' lên trường', '')}
+                </span>
+              ))}
+            </div>
+          )}
+        </div>
         <SearchLimitSelect />
 
         <ul className="list-none m-0 p-0 -mx-1 px-1 flex flex-col gap-2 overflow-y-auto min-h-0">
@@ -395,7 +465,7 @@ export function ScheduleView({
       </aside>
 
       {/* ── Main ── */}
-      <main className="flex-[999_1_720px] min-w-0 flex flex-col gap-4">
+      <main className="min-w-0 flex flex-col gap-4">
         <div className="flex flex-wrap items-start justify-between gap-4">
           <div className="min-w-0">
             <div className="flex flex-wrap items-center gap-3">
@@ -438,6 +508,16 @@ export function ScheduleView({
               </li>
               <li>{m.kip1Count > 0 ? `${m.kip1Count} buổi học kíp 1 (06:45)` : 'Không học kíp 1'}</li>
               <li className={m.hasLunchIssue ? 'text-[var(--warning)]' : ''}>{m.hasLunchIssue ? 'Sát giờ nghỉ trưa' : 'Đủ giờ nghỉ trưa'}</li>
+              {m.orphanDays.length > 0 && (
+                <li className="text-[var(--warning)] font-medium">
+                  {m.orphanDays.length} ngày lẻ ({m.orphanDays.map((d) => `T${d}`).join(', ')})
+                </li>
+              )}
+              {m.rareDays.length > 0 && (
+                <li title="Ngày chỉ có buổi học ngắn hạn (dưới 6 tuần trong kỳ), không tính là ngày lẻ">
+                  {m.rareDays.map((d) => `T${d}`).join(', ')}: chỉ buổi ngắn hạn
+                </li>
+              )}
               <li>Về muộn nhất {formatMinutes(m.latestEndMin)}</li>
               {m.friendTotal > 0 && (
                 <li>
@@ -513,8 +593,33 @@ export function ScheduleView({
 
         <AdjustmentsBar />
 
+        {!preview && <DiagnosticsBar issues={issues} onFixIssue={onFixIssue} />}
+
         {/* Calendar */}
-        <div className="card overflow-x-auto">
+        <div className={`card overflow-x-auto ${preview ? 'ring-2 ring-[var(--primary)]' : ''}`}>
+          {preview && (
+            <div className="sticky top-0 z-20 flex flex-wrap items-center justify-between gap-2 px-4 py-2.5 bg-[var(--primary-soft)] border-b border-[var(--primary)]/30 text-sm">
+              <span className="font-semibold text-[var(--primary)]">
+                Đang xem thử: {preview.proposal.title}
+              </span>
+              <div className="flex items-center gap-2">
+                <button
+                  type="button"
+                  onClick={() => applyProposal(preview.proposal)}
+                  className="btn btn-primary h-8 px-3 text-xs"
+                >
+                  Áp dụng
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setPreview(null)}
+                  className="btn btn-secondary h-8 px-3 text-xs"
+                >
+                  Quay lại lịch cũ
+                </button>
+              </div>
+            </div>
+          )}
           <WeekBar
             termWeeks={termWeeks}
             week={week}
@@ -527,7 +632,7 @@ export function ScheduleView({
             <div className="flex pl-14 border-b border-[var(--border)]">
               {days.map((d) => {
                 const courses = new Set(
-                  currentSchedule.units.filter((u) => u.sessions.some((s) => s.day === d)).map((u) => u.courseCode)
+                  (displaySchedule || currentSchedule).units.filter((u) => u.sessions.some((s) => s.day === d)).map((u) => u.courseCode)
                 );
                 const free = courses.size === 0;
                 return (
@@ -558,7 +663,7 @@ export function ScheduleView({
               </div>
 
               {days.map((day) => {
-                const laidOut = layoutDay(currentSchedule, day);
+                const laidOut = layoutDay(displaySchedule || currentSchedule, day);
                 return (
                   <div
                     key={day}
@@ -580,6 +685,7 @@ export function ScheduleView({
                       const partialLabel = partialWeeksLabel(weeks, termWeeks);
                       const offWeek = week !== null && weeks.length > 0 && !weeks.includes(week);
                       const weekOnly = week !== null && !!partialLabel && !offWeek;
+                      const isPreviewChanged = previewChangedSet.has(unit.courseCode);
 
                       return (
                         <button
@@ -588,7 +694,7 @@ export function ScheduleView({
                           data-cal-block
                           onClick={(e) => openBlock(e, { unit, session })}
                           aria-label={`${unit.courseCode} ${unit.courseName}, ${dayLong(day)} ${formatMinutes(session.startMin)} đến ${formatMinutes(session.endMin)}, lớp ${unit.primaryClassId}${partialLabel ? `, ${partialLabel.toLowerCase()}` : ''}${offWeek ? `, không học tuần ${week}` : ''}`}
-                          className={`course-block ${partialLabel ? 'is-partial' : ''} ${offWeek ? 'is-off-week' : ''} ${weekOnly ? 'is-week-only' : ''} ${isActive ? 'is-active z-[22]' : 'z-10 hover:z-20'} absolute rounded-[10px] text-left px-2.5 py-2 flex flex-col gap-0.5 overflow-hidden cursor-pointer`}
+                          className={`course-block ${partialLabel ? 'is-partial' : ''} ${offWeek ? 'is-off-week' : ''} ${weekOnly ? 'is-week-only' : ''} ${isActive ? 'is-active z-[22]' : 'z-10 hover:z-20'} ${isPreviewChanged ? 'outline-2 outline-dashed outline-[var(--primary)] outline-offset-1' : ''} absolute rounded-[10px] text-left px-2.5 py-2 flex flex-col gap-0.5 overflow-hidden cursor-pointer`}
                           style={{
                             top,
                             height,
@@ -658,7 +764,7 @@ export function ScheduleView({
           ))}
           <button type="button" onClick={onOpenSort} className="ml-auto flex items-center gap-1.5 text-[var(--link)] hover:underline cursor-pointer">
             <SlidersHorizontal size={15} />
-            Chỉnh tiêu chí chấm điểm
+            Chỉnh điều bạn coi trọng
           </button>
         </div>
         <p className="m-0 -mt-2 text-xs text-[var(--muted-foreground)]">

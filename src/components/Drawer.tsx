@@ -8,9 +8,11 @@ interface DrawerProps {
   onClose: () => void;
   footer?: React.ReactNode;
   children: React.ReactNode;
+  /** When false, on desktop (lg+) renders as a non-modal side panel without backdrop so the timetable stays visible. */
+  modal?: boolean;
 }
 
-export function Drawer({ open, title, subtitle, onClose, footer, children }: DrawerProps) {
+export function Drawer({ open, title, subtitle, onClose, footer, children, modal = true }: DrawerProps) {
   useEffect(() => {
     if (!open) return;
     const onKey = (e: KeyboardEvent) => {
@@ -20,20 +22,22 @@ export function Drawer({ open, title, subtitle, onClose, footer, children }: Dra
     return () => window.removeEventListener('keydown', onKey);
   }, [open, onClose]);
 
+  const widthClass = modal ? 'max-w-md' : 'max-w-md lg:w-[400px] lg:max-w-[400px]';
+
   return (
     <>
       {open && (
         <div
-          className="fixed inset-0 z-40 modal-backdrop"
+          className={`fixed inset-0 z-40 modal-backdrop ${modal ? '' : 'lg:hidden'}`}
           onClick={onClose}
           aria-hidden="true"
         />
       )}
       <aside
         role="dialog"
-        aria-modal="true"
+        aria-modal={modal ? 'true' : undefined}
         aria-label={title}
-        className={`drawer-panel ${open ? 'is-open' : ''} fixed top-0 right-0 z-50 h-full w-full max-w-md border-l border-[var(--border)] bg-[var(--card)] shadow-[var(--shadow-pop)] flex flex-col`}
+        className={`drawer-panel ${open ? 'is-open' : ''} fixed top-0 right-0 z-50 h-full w-full ${widthClass} border-l border-[var(--border)] bg-[var(--card)] shadow-[var(--shadow-pop)] flex flex-col`}
         aria-hidden={!open}
       >
         <div className="min-h-16 px-5 py-3 border-b border-[var(--border)] flex items-center justify-between gap-3 shrink-0">

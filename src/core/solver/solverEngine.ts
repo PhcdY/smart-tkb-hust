@@ -9,6 +9,7 @@ import type {
   SolverInput,
   SolverOutput,
   SolverProgress,
+  TimeMatrix,
 } from '../types';
 import {
   compareRanked,
@@ -17,6 +18,16 @@ import {
   evaluateSchedule,
   sessionPeriods,
 } from '../scoring/scoreEngine';
+import {
+  analyzeMatrixSoftModes,
+  classifyOrphanAndRareDaysFromCompact,
+  compactSession,
+  computeMaxConsecutivePeriodsFromCompact,
+  peakPeriodsOfCompact,
+  sessionMatrixValue,
+  sessionSlots,
+  type CompactSession,
+} from '../timeSlots';
 
 interface CompiledSession {
   day: number;
@@ -27,20 +38,13 @@ interface CompiledSession {
   maskStr: string;
   building: string | null;
   periods: number;
+  compact: CompactSession;
 }
 
 interface CompiledUnit {
   unit: ScheduleUnit;
   sessions: CompiledSession[];
 }
-
-const SLOT_RANGES: Record<number, [number, number]> = {
-  1: [0, 555], // K1 06:45 - 09:15
-  2: [555, 720], // K2 09:15 - 12:00
-  3: [720, 900], // K3 12:00 - 15:00
-  4: [900, 1060], // K4 15:00 - 17:40
-  5: [1060, 1440], // Evening >= 17:40
-};
 
 const OPEN_CONSTRAINTS: HardConstraints = {
   programs: [],
@@ -49,10 +53,16 @@ const OPEN_CONSTRAINTS: HardConstraints = {
   onlyOpenSlots: false,
   allowAltWeeks: true,
   requireLunchBreak: false,
+  minDays: 1,
   maxDays: 6,
+  noOrphanDay: false,
+  orphanMaxPeriods: 3,
   maxPeriodsPerDay: 12,
   minStartMin: 0,
   maxEndMin: 1440,
+  timeMatrix: {},
+  blockedTimeRanges: [],
+  exceptClassIds: [],
   halfDayOff: [],
   detailBusy: [],
   useDetailBusy: false,
@@ -64,22 +74,22 @@ const OPEN_CONSTRAINTS: HardConstraints = {
 function overlapsBusy(session: Session, c: HardConstraints): boolean {
   if (session.startMin < c.minStartMin || session.endMin > c.maxEndMin) return true;
 
-  if (c.useDetailBusy) {
-    for (const key of c.detailBusy) {
-      const [dStr, sStr] = key.split('-');
-      if (Number(dStr) !== session.day) continue;
-      const range = SLOT_RANGES[Number(sStr)];
-      if (!range) continue;
-      if (session.startMin < range[1] && session.endMin > range[0]) return true;
-    }
-  } else {
-    for (const key of c.halfDayOff) {
-      const [dStr, half] = key.split('-');
-      if (Number(dStr) !== session.day) continue;
-      if (half === 'am' && session.startMin < 720) return true;
-      if (half === 'pm' && session.endMin > 720) return true;
+  if (c.timeMatrix) {
+    const slots = sessionSlots(session);
+    for (let i = 0; i < slots.length; i++) {
+      if (c.timeMatrix[`${session.day}-${slots[i]}`] === 'block') return true;
     }
   }
+
+  if (c.blockedTimeRanges && c.blockedTimeRanges.length > 0) {
+    for (let i = 0; i < c.blockedTimeRanges.length; i++) {
+      const r = c.blockedTimeRanges[i];
+      if (r.day === session.day && session.startMin < r.endMin && session.endMin > r.startMin) {
+        return true;
+      }
+    }
+  }
+
   return false;
 }
 
@@ -106,6 +116,10 @@ function filterUnits(
   friendHardSet: Set<string>
 ): ScheduleUnit[] {
   const result: ScheduleUnit[] = [];
+  const exceptSet =
+    constraints.exceptClassIds && constraints.exceptClassIds.length > 0
+      ? new Set(constraints.exceptClassIds)
+      : null;
 
   for (const u of units) {
     if (pinnedId) {
@@ -121,7 +135,11 @@ function filterUnits(
     if (constraints.hideFreshman && u.isFreshman) continue;
     if (constraints.onlyOpenSlots && u.maxEnroll > 0 && u.enrolled >= u.maxEnroll) continue;
     if (matchesExcludeTerms(u, constraints.excludeTerms)) continue;
-    if (u.sessions.some((s) => overlapsBusy(s, constraints))) continue;
+
+    const isExemptFromTime =
+      exceptSet !== null &&
+      (exceptSet.has(u.primaryClassId) || u.classIds.some((id) => exceptSet.has(id)));
+    if (!isExemptFromTime && u.sessions.some((s) => overlapsBusy(s, constraints))) continue;
 
     result.push(u);
   }
@@ -145,6 +163,7 @@ function compileUnit(unit: ScheduleUnit): CompiledUnit {
     maskStr: s.weeksMask,
     building: s.building,
     periods: sessionPeriods(s),
+    compact: compactSession(s),
   }));
   return { unit, sessions };
 }
@@ -258,6 +277,8 @@ interface UnitStats {
   friends: number;
   /** Open-seat percentage, or -1 when the class has no capacity data. */
   pct: number;
+  matrixAvoid: number;
+  matrixPrefer: number;
 }
 
 interface SearchUnit extends CompiledUnit {
@@ -268,22 +289,29 @@ interface SearchUnit extends CompiledUnit {
   dayMask: number;
 }
 
-function unitStats(unit: ScheduleUnit, friendSet: Set<string>): UnitStats {
+function unitStats(unit: ScheduleUnit, friendSet: Set<string>, timeMatrix?: TimeMatrix): UnitStats {
   let kip1 = 0;
   let startSum = 0;
   let afternoon = 0;
   let maxEnd = 0;
+  let matrixAvoid = 0;
+  let matrixPrefer = 0;
   for (const s of unit.sessions) {
     if (s.startMin <= 420) kip1++;
     startSum += s.startMin;
     if (s.shift === 'afternoon' || s.shift === 'evening') afternoon++;
     if (s.endMin > maxEnd) maxEnd = s.endMin;
+    if (timeMatrix) {
+      const mv = sessionMatrixValue(s, timeMatrix);
+      if (mv === -1) matrixAvoid++;
+      else if (mv === 1) matrixPrefer++;
+    }
   }
   let friends = 0;
   for (const id of unit.classIds) if (friendSet.has(id)) friends++;
   const pct =
     unit.maxEnroll > 0 ? Math.max(0, Math.min(100, ((unit.maxEnroll - unit.enrolled) / unit.maxEnroll) * 100)) : -1;
-  return { sessions: unit.sessions.length, kip1, startSum, afternoon, maxEnd, friends, pct };
+  return { sessions: unit.sessions.length, kip1, startSum, afternoon, maxEnd, friends, pct, matrixAvoid, matrixPrefer };
 }
 
 function dayMaskOf(unit: ScheduleUnit): number {
@@ -314,14 +342,14 @@ function lowerBound(arr: number[], x: number): number {
  * Classes of one course that meet at exactly the same times, weeks and buildings give the same timetable,
  * so only the best one of each group (friend match first, then most open seats) is searched.
  */
-function collapseSameTime(units: ScheduleUnit[], friendSet: Set<string>): SearchUnit[] {
+function collapseSameTime(units: ScheduleUnit[], friendSet: Set<string>, timeMatrix?: TimeMatrix): SearchUnit[] {
   const groups = new Map<string, SearchUnit>();
   for (const unit of units) {
     const key = unit.sessions
       .map((s) => `${s.day},${s.startMin},${s.endMin},${s.weeksMask},${s.building || ''}`)
       .sort()
       .join(';');
-    const stats = unitStats(unit, friendSet);
+    const stats = unitStats(unit, friendSet, timeMatrix);
     const prev = groups.get(key);
     if (!prev) {
       groups.set(key, { ...compileUnit(unit), stats, sameTimeCount: 1, dayMask: dayMaskOf(unit) });
@@ -367,16 +395,23 @@ function runCoreSearch(
 
   const friendIds = constraints.friendClassIds.map((id) => id.trim()).filter(Boolean);
   const friendSet = new Set(friendIds);
+  const { hasAvoid, hasPrefer } = analyzeMatrixSoftModes(constraints.timeMatrix);
+  const hasSoftMatrix = hasAvoid || hasPrefer;
+  const evalOpts = { lite: true, timeMatrix: constraints.timeMatrix, orphanMaxPeriods: constraints.orphanMaxPeriods };
+  const evalOptsFull = { lite: false, timeMatrix: constraints.timeMatrix, orphanMaxPeriods: constraints.orphanMaxPeriods };
+  const orphanMaxPeriods = constraints.orphanMaxPeriods ?? 3;
+  const minDaysReq = Math.max(1, constraints.minDays ?? 1);
+  const checkNoOrphan = Boolean(constraints.noOrphanDay);
   const rank = (a: RankedSchedule, b: RankedSchedule) => compareRanked(a, b, sortMode, weights, priority);
 
   // Within a course, try the classes that look best on their own first, so the K-th best score rises fast
   // and more branches can be skipped.
   const ordered = slots
     .map((slot) => {
-      const units = collapseSameTime(slot.units, friendSet);
+      const units = collapseSameTime(slot.units, friendSet, hasSoftMatrix ? constraints.timeMatrix : undefined);
       const solo = new Map<SearchUnit, RankedSchedule>();
       for (const u of units) {
-        const { metrics, breakdown } = evaluateSchedule([u.unit], friendIds);
+        const { metrics, breakdown } = evaluateSchedule([u.unit], friendIds, evalOptsFull);
         solo.set(u, { id: u.unit.unitId, units: [u.unit], score: computeWeightedScore(breakdown, weights), breakdown, metrics });
       }
       units.sort((a, b) => rank(solo.get(a)!, solo.get(b)!) || tieBreak(solo.get(a)!, solo.get(b)!));
@@ -388,6 +423,8 @@ function runCoreSearch(
 
   // Suffix bounds over the slots not yet placed (index d covers slots d..n-1).
   const sufMaxAvgStart = new Float64Array(n + 1).fill(-Infinity);
+  const sufMinMatrixAvoid = new Float64Array(n + 1);
+  const sufMaxMatrixPrefer = new Float64Array(n + 1);
   const sufMinAftFrac = new Float64Array(n + 1).fill(Infinity);
   const sufMaxAftFrac = new Float64Array(n + 1).fill(-Infinity);
   const sufFriends = new Float64Array(n + 1);
@@ -395,8 +432,11 @@ function runCoreSearch(
   const sufMinKip1 = new Float64Array(n + 1);
   const sufMinMaxEnd = new Float64Array(n + 1);
   const sufForcedDays = new Int32Array(n + 1);
+  const sufPossibleDays = new Int32Array(n + 1);
   for (let d = n - 1; d >= 0; d--) {
     let maxAvg = -Infinity;
+    let minAvoid = Infinity;
+    let maxPrefer = 0;
     let minAft = Infinity;
     let maxAft = -Infinity;
     let maxFriends = 0;
@@ -404,11 +444,15 @@ function runCoreSearch(
     let minKip1 = Infinity;
     let minMaxEnd = Infinity;
     let commonDays = ~0;
+    let unionDays = 0;
     for (const u of ordered[d].units) {
       const st = u.stats;
       minKip1 = Math.min(minKip1, st.kip1);
       minMaxEnd = Math.min(minMaxEnd, st.maxEnd);
+      minAvoid = Math.min(minAvoid, st.matrixAvoid);
+      maxPrefer = Math.max(maxPrefer, st.matrixPrefer);
       commonDays &= u.dayMask;
+      unionDays |= u.dayMask;
       if (st.sessions > 0) {
         maxAvg = Math.max(maxAvg, st.startSum / st.sessions);
         minAft = Math.min(minAft, st.afternoon / st.sessions);
@@ -418,6 +462,8 @@ function runCoreSearch(
       maxPct = Math.max(maxPct, st.pct);
     }
     sufMaxAvgStart[d] = Math.max(sufMaxAvgStart[d + 1], maxAvg);
+    sufMinMatrixAvoid[d] = sufMinMatrixAvoid[d + 1] + (Number.isFinite(minAvoid) ? minAvoid : 0);
+    sufMaxMatrixPrefer[d] = sufMaxMatrixPrefer[d + 1] + maxPrefer;
     sufMinAftFrac[d] = Math.min(sufMinAftFrac[d + 1], minAft);
     sufMaxAftFrac[d] = Math.max(sufMaxAftFrac[d + 1], maxAft);
     sufFriends[d] = sufFriends[d + 1] + maxFriends;
@@ -425,6 +471,7 @@ function runCoreSearch(
     sufMinKip1[d] = sufMinKip1[d + 1] + minKip1;
     sufMinMaxEnd[d] = Math.max(sufMinMaxEnd[d + 1], minMaxEnd);
     sufForcedDays[d] = sufForcedDays[d + 1] | commonDays;
+    sufPossibleDays[d] = sufPossibleDays[d + 1] | unionDays;
   }
 
   // For each depth d and day: sorted start times of every session that a not-yet-placed course could add.
@@ -444,6 +491,8 @@ function runCoreSearch(
     return i < arr.length && arr[i] <= hi;
   };
   const placedByDay: CompiledSession[][] = Array.from({ length: 10 }, () => []);
+  const placedCompactByDay: CompactSession[][] = Array.from({ length: 10 }, () => []);
+  const placedRegularByDay: CompactSession[][] = Array.from({ length: 10 }, () => []);
 
   // Binary heap whose root is the WORST kept schedule, so a candidate needs one comparison to know
   // whether it makes the top K.
@@ -493,6 +542,8 @@ function runCoreSearch(
   let sFriends = 0;
   let sPctSum = 0;
   let sPctCount = 0;
+  let sMatrixAvoid = 0;
+  let sMatrixPrefer = 0;
 
   const boundProbe: RankedSchedule = {
     id: '\uffff',
@@ -509,10 +560,24 @@ function runCoreSearch(
       friendMatch: 100,
       minBuildingSwitch: 100,
       easyRegister: 100,
+      timeMatrix: 100,
+      noOrphanDays: 100,
+      noMarathon: 100,
     },
     metrics: undefined as unknown as RankedSchedule['metrics'],
   };
   const clamp = (v: number) => Math.max(0, Math.min(100, Math.round(v)));
+
+  const countGuaranteedOrphans = (nextDepth: number): number => {
+    let count = 0;
+    for (let day = 0; day < 10; day++) {
+      const reg = placedRegularByDay[day];
+      if (reg.length === 0) continue;
+      if (sufStarts[nextDepth][day].length > 0) continue;
+      if (peakPeriodsOfCompact(reg) <= orphanMaxPeriods) count++;
+    }
+    return count;
+  };
 
   /** True when nothing below this node can beat the current K-th best schedule. */
   const cannotImprove = (nextDepth: number): boolean => {
@@ -586,6 +651,28 @@ function runCoreSearch(
     const curPct = sPctCount > 0 ? sPctSum / sPctCount : 50;
     b.easyRegister = clamp(Math.max(sPctCount > 0 ? curPct : 50, sufMaxPct[nextDepth], curPct));
 
+    if (hasAvoid && !hasPrefer) {
+      b.timeMatrix = clamp(100 - (sMatrixAvoid + sufMinMatrixAvoid[nextDepth]) * 30);
+    } else if (!hasAvoid && hasPrefer) {
+      b.timeMatrix = clamp(30 + (sMatrixPrefer + sufMaxMatrixPrefer[nextDepth]) * 20);
+    } else if (hasAvoid && hasPrefer) {
+      b.timeMatrix = clamp(
+        70 - (sMatrixAvoid + sufMinMatrixAvoid[nextDepth]) * 25 + (sMatrixPrefer + sufMaxMatrixPrefer[nextDepth]) * 15
+      );
+    } else {
+      b.timeMatrix = 50;
+    }
+
+    b.noOrphanDays =
+      weights.noOrphanDays > 0 || sortMode === 'priority' ? clamp(100 - 35 * countGuaranteedOrphans(nextDepth)) : 100;
+
+    if (weights.noMarathon > 0 || sortMode === 'priority') {
+      const curMaxConsec = computeMaxConsecutivePeriodsFromCompact(placedCompactByDay);
+      b.noMarathon = clamp(100 - 15 * Math.max(0, curMaxConsec - 6));
+    } else {
+      b.noMarathon = 100;
+    }
+
     boundProbe.score = computeWeightedScore(b, weights);
     return rank(boundProbe, heap[0]) > 0;
   };
@@ -637,15 +724,19 @@ function runCoreSearch(
   };
 
   const addLeaf = () => {
+    if (activeDaysCount < minDaysReq) return;
+    if (checkNoOrphan && classifyOrphanAndRareDaysFromCompact(placedCompactByDay, orphanMaxPeriods).orphanDays.length > 0) {
+      return;
+    }
     totalFound++;
     if (totalFound >= maxValid) capped = true;
-    const { metrics, breakdown } = evaluateSchedule(chosenUnits, friendIds, true);
+    const { metrics, breakdown } = evaluateSchedule(chosenUnits, friendIds, evalOpts);
     const score = computeWeightedScore(breakdown, weights);
     const candidate: RankedSchedule = { id: '', units: chosenUnits, score, breakdown, metrics };
     // Kept schedules get their full metrics (class id list) once they are in.
     const keep = () => {
       candidate.units = chosenUnits.slice();
-      candidate.metrics = evaluateSchedule(candidate.units, friendIds).metrics;
+      candidate.metrics = evaluateSchedule(candidate.units, friendIds, evalOptsFull).metrics;
     };
     if (heap.length >= topK) {
       const c = rank(candidate, heap[0]);
@@ -742,20 +833,48 @@ function runCoreSearch(
           sPctSum += st.pct;
           sPctCount++;
         }
+        sMatrixAvoid += st.matrixAvoid;
+        sMatrixPrefer += st.matrixPrefer;
 
         chosenUnits[depth] = cu.unit;
         const prevLen = placedSessions.length;
         for (let a = 0; a < sessions.length; a++) {
-          placedSessions.push(sessions[a]);
-          placedByDay[sessions[a].day].push(sessions[a]);
+          const se = sessions[a];
+          placedSessions.push(se);
+          placedByDay[se.day].push(se);
+          placedCompactByDay[se.day].push(se.compact);
+          if (se.compact.regular) placedRegularByDay[se.day].push(se.compact);
         }
-        if (heap.length >= topK && depth + 1 < n && cannotImprove(depth + 1)) {
-          pruned = true;
-        } else {
-          backtrack(depth + 1, usesNew || i >= widthLo);
+
+        // Safe early hard-constraint pruning for minDays and noOrphanDay
+        let hardPruned = false;
+        if (depth + 1 < n) {
+          if (minDaysReq > 1) {
+            let possibleMask = sufPossibleDays[depth + 1];
+            for (let d = 0; d < 10; d++) if (dayCount[d] > 0) possibleMask |= 1 << d;
+            let possibleCount = 0;
+            for (let m = possibleMask; m; m &= m - 1) possibleCount++;
+            if (possibleCount < minDaysReq) hardPruned = true;
+          }
+          if (!hardPruned && checkNoOrphan && countGuaranteedOrphans(depth + 1) > 0) {
+            hardPruned = true;
+          }
+        }
+
+        if (!hardPruned) {
+          if (heap.length >= topK && depth + 1 < n && cannotImprove(depth + 1)) {
+            pruned = true;
+          } else {
+            backtrack(depth + 1, usesNew || i >= widthLo);
+          }
         }
         placedSessions.length = prevLen;
-        for (let a = sessions.length - 1; a >= 0; a--) placedByDay[sessions[a].day].pop();
+        for (let a = sessions.length - 1; a >= 0; a--) {
+          const se = sessions[a];
+          placedByDay[se.day].pop();
+          placedCompactByDay[se.day].pop();
+          if (se.compact.regular) placedRegularByDay[se.day].pop();
+        }
 
         sKip1 -= st.kip1;
         sStartSum -= st.startSum;
@@ -767,6 +886,8 @@ function runCoreSearch(
           sPctSum -= st.pct;
           sPctCount--;
         }
+        sMatrixAvoid -= st.matrixAvoid;
+        sMatrixPrefer -= st.matrixPrefer;
       }
 
       for (let a = 0; a < sessions.length; a++) {
@@ -920,39 +1041,55 @@ function explainZeroResults(input: SolverInput): ConflictReport {
           fix: { type: 'clearExcluded' },
         });
       }
-      if (!constraints.useDetailBusy && constraints.halfDayOff.length > 0) {
-        let singleHdFound = false;
-        for (const hd of constraints.halfDayOff) {
-          if (hasWithRelaxed({ halfDayOff: constraints.halfDayOff.filter((k) => k !== hd) })) {
-            const [d, h] = hd.split('-');
-            const label = `${h === 'am' ? 'Sáng' : 'Chiều'} T${d}`;
+      const blockKeys = Object.entries(constraints.timeMatrix || {})
+        .filter(([, v]) => v === 'block')
+        .map(([k]) => k);
+      const slotLabel = (k: string) => {
+        const [d, s] = k.split('-');
+        const names: Record<string, string> = { '1': 'Kíp 1', '2': 'Kíp 2', '3': 'Kíp 3', '4': 'Kíp 4', '5': 'Tối' };
+        return `${names[s] || `Kíp ${s}`} T${d}`;
+      };
+      if (blockKeys.length > 0) {
+        let singleBlockFound = false;
+        for (const bk of blockKeys) {
+          const nextMat = { ...constraints.timeMatrix };
+          delete nextMat[bk];
+          if (hasWithRelaxed({ timeMatrix: nextMat })) {
+            const label = slotLabel(bk);
             pushCourseFix({
-              id: `hd-${hd}-${empty.key}`,
+              id: `mb-${bk}-${empty.key}`,
               title: `${empty.courseCode} chỉ còn lớp vào ${label}`,
-              detail: `Bạn đang đánh dấu nghỉ ${label}.`,
-              actionLabel: `Bỏ nghỉ ${label}`,
-              fix: { type: 'clearHalfDay', key: hd },
+              detail: `Bạn đang đánh dấu bận ${label}.`,
+              actionLabel: `Bỏ ô bận ${label}`,
+              fix: { type: 'clearMatrixBlock', key: bk },
             });
-            singleHdFound = true;
+            singleBlockFound = true;
             break;
           }
         }
-        if (!singleHdFound && hasWithRelaxed({ halfDayOff: [] })) {
-          pushCourseFix({
-            id: `allbusy-${empty.key}`,
-            title: `Lịch nghỉ chặn hết lớp ${empty.courseCode}`,
-            detail: 'Cần bỏ bớt ít nhất 2 buổi nghỉ.',
-            actionLabel: 'Xóa lịch nghỉ',
-            fix: { type: 'clearAllBusy' },
-          });
+        if (!singleBlockFound) {
+          const noBlocks: TimeMatrix = {};
+          for (const [k, v] of Object.entries(constraints.timeMatrix || {})) {
+            if (v !== 'block') noBlocks[k] = v;
+          }
+          if (hasWithRelaxed({ timeMatrix: noBlocks })) {
+            pushCourseFix({
+              id: `allblocks-${empty.key}`,
+              title: `Các ô bận đang chặn hết lớp ${empty.courseCode}`,
+              detail: 'Cần bỏ bớt ít nhất 2 ô bận trên ma trận lịch rảnh.',
+              actionLabel: 'Xóa các ô bận',
+              fix: { type: 'clearAllBlocks' },
+            });
+          }
         }
-      } else if (constraints.useDetailBusy && constraints.detailBusy.length > 0 && hasWithRelaxed({ detailBusy: [], useDetailBusy: false })) {
+      }
+      if ((constraints.blockedTimeRanges?.length ?? 0) > 0 && hasWithRelaxed({ blockedTimeRanges: [] })) {
         pushCourseFix({
-          id: `dbusy-${empty.key}`,
-          title: `Lưới kíp bận chặn hết lớp ${empty.courseCode}`,
-          detail: 'Đang chặn quá nhiều kíp học.',
-          actionLabel: 'Xóa giờ bận',
-          fix: { type: 'clearAllBusy' },
+          id: `brange-${empty.key}`,
+          title: `Khung giờ bận cụ thể đang chặn hết lớp ${empty.courseCode}`,
+          detail: 'Có khoảng giờ bận bạn thêm qua trợ lý đang loại hết lớp của môn này.',
+          actionLabel: 'Xóa giờ bận cụ thể',
+          fix: { type: 'clearBlockedRanges' },
         });
       }
       if (constraints.friendMode === 'hard' && constraints.friendClassIds.length > 0 && hasWithRelaxed({ friendMode: 'soft' })) {
@@ -972,7 +1109,8 @@ function explainZeroResults(input: SolverInput): ConflictReport {
         if (constraints.wave !== 'ALL') reasons.push(`Đợt ${constraints.wave}`);
         if (constraints.hideFreshman) reasons.push('Ẩn năm nhất');
         if (constraints.onlyOpenSlots) reasons.push('Chỉ còn slot');
-        if (constraints.halfDayOff.length > 0 || constraints.detailBusy.length > 0) reasons.push('Buổi nghỉ');
+        if (Object.values(constraints.timeMatrix || {}).some((v) => v === 'block')) reasons.push('Ô bận');
+        if ((constraints.blockedTimeRanges?.length ?? 0) > 0) reasons.push('Giờ bận cụ thể');
         if (constraints.minStartMin > 0 || constraints.maxEndMin < 1440) reasons.push('Biên giờ');
         if (constraints.excludeTerms.length > 0) reasons.push('Loại trừ tòa/từ khóa');
 
@@ -1034,6 +1172,12 @@ function explainZeroResults(input: SolverInput): ConflictReport {
     }
   }
 
+  const hasAnyBlock = Object.values(constraints.timeMatrix || {}).some((v) => v === 'block');
+  const softOnlyMatrix: TimeMatrix = {};
+  for (const [k, v] of Object.entries(constraints.timeMatrix || {})) {
+    if (v !== 'block') softOnlyMatrix[k] = v;
+  }
+
   // TIER C: Test relaxing each active constraint globally
   const relaxCandidates: Array<{
     active: boolean;
@@ -1044,6 +1188,22 @@ function explainZeroResults(input: SolverInput): ConflictReport {
     clearEx?: boolean;
     fix: ConflictSuggestion['fix'];
   }> = [
+    {
+      active: constraints.noOrphanDay,
+      title: 'Tùy chọn "Không để ngày học lẻ" đang chặn hết lịch',
+      detail: 'Tắt ràng buộc cứng này để xem các lịch vẫn có thể xếp được.',
+      label: 'Cho phép ngày lẻ',
+      patch: { noOrphanDay: false },
+      fix: { type: 'relaxNoOrphanDay' },
+    },
+    {
+      active: (constraints.minDays ?? 1) > 1,
+      title: `Yêu cầu đi học tối thiểu ${constraints.minDays} ngày/tuần quá chặt`,
+      detail: 'Giảm số ngày tối thiểu xuống 1 để tìm được lịch.',
+      label: 'Bỏ giới hạn tối thiểu ngày',
+      patch: { minDays: 1 },
+      fix: { type: 'relaxMinDays' },
+    },
     {
       active: constraints.maxDays < 6,
       title: `Giới hạn tối đa ${constraints.maxDays} ngày/tuần quá chặt`,
@@ -1117,12 +1277,20 @@ function explainZeroResults(input: SolverInput): ConflictReport {
       fix: { type: 'relaxOnlyOpen' },
     },
     {
-      active: constraints.halfDayOff.length > 0 || constraints.detailBusy.length > 0,
-      title: 'Các buổi nghỉ đang chặn hết tổ hợp',
-      detail: 'Xóa tạm các buổi nghỉ để tìm lại phương án.',
-      label: 'Xóa lịch nghỉ',
-      patch: { halfDayOff: [], detailBusy: [], useDetailBusy: false },
-      fix: { type: 'clearAllBusy' },
+      active: (constraints.blockedTimeRanges?.length ?? 0) > 0,
+      title: 'Khung giờ bận cụ thể đang chặn hết tổ hợp',
+      detail: 'Xóa các khung giờ bận cụ thể để tìm lại phương án.',
+      label: 'Xóa giờ bận cụ thể',
+      patch: { blockedTimeRanges: [] },
+      fix: { type: 'clearBlockedRanges' },
+    },
+    {
+      active: hasAnyBlock,
+      title: 'Các ô bận trên lịch rảnh đang chặn hết tổ hợp',
+      detail: 'Xóa các ô bận để tìm lại phương án.',
+      label: 'Xóa các ô bận',
+      patch: { timeMatrix: softOnlyMatrix },
+      fix: { type: 'clearAllBlocks' },
     },
     {
       active: excludedClasses.length > 0,
@@ -1326,12 +1494,14 @@ export function findReplacements(input: ReplacementInput): ReplacementOption[] {
     }
 
     let reason: string | null = null;
-    if (!allowed.has(unit.unitId)) reason = 'Không hợp mong muốn của bạn (buổi nghỉ, CTĐT, giờ học…)';
+    if (!allowed.has(unit.unitId)) reason = 'Không hợp mong muốn của bạn (ô bận, CTĐT, giờ học…)';
     const combined = [...keptUnits, unit];
     if (!reason && conflictsWith.length === 0) {
       const days = new Set(combined.flatMap((u) => u.sessions.map((s) => s.day)));
       if (days.size > constraints.maxDays) reason = `Vượt quá ${constraints.maxDays} ngày học/tuần`;
-      else if (constraints.maxPeriodsPerDay < 12) {
+      else if (input.complete && days.size < (constraints.minDays ?? 1)) {
+        reason = `Ít hơn ${constraints.minDays} ngày học/tuần`;
+      } else if (constraints.maxPeriodsPerDay < 12) {
         for (const day of days) {
           const daySessions = [...keptSessions, ...cu.sessions].filter((s) => s.day === day);
           if (computePeakDailyPeriods(daySessions) > constraints.maxPeriodsPerDay) {
@@ -1340,13 +1510,22 @@ export function findReplacements(input: ReplacementInput): ReplacementOption[] {
           }
         }
       }
+      if (!reason && input.complete && constraints.noOrphanDay) {
+        const byDay: CompactSession[][] = [];
+        for (const s of [...keptSessions, ...cu.sessions]) (byDay[s.day] ??= []).push(s.compact);
+        const { orphanDays } = classifyOrphanAndRareDaysFromCompact(byDay, constraints.orphanMaxPeriods ?? 3);
+        if (orphanDays.length > 0) reason = `Tạo ngày học lẻ (${orphanDays.map((d) => `T${d}`).join(', ')})`;
+      }
     }
     if (!reason && conflictsWith.length > 0) reason = `Trùng giờ với ${conflictsWith.join(', ')}`;
 
     const fits = reason === null;
     let schedule: RankedSchedule | null = null;
     if (fits && input.complete) {
-      const { metrics, breakdown } = evaluateSchedule(combined, friendIds);
+      const { metrics, breakdown } = evaluateSchedule(combined, friendIds, {
+        timeMatrix: constraints.timeMatrix,
+        orphanMaxPeriods: constraints.orphanMaxPeriods,
+      });
       schedule = {
         id: combined.map((u) => u.unitId).sort().join('|'),
         units: combined,

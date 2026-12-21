@@ -4,6 +4,7 @@ import type {
   BookmarkedSchedule,
   ConflictFix,
   ConflictReport,
+  ConflictSuggestion,
   CourseInfo,
   HardConstraints,
   ParsedDataset,
@@ -15,25 +16,37 @@ import type {
   SortWeights,
   SolverOutput,
   SolverProgress,
+  TimeMatrix,
 } from '../core/types';
-import { SORT_PRESETS, rerankSchedules } from '../core/scoring/scoreEngine';
+import { SORT_PRESETS, computeWeightedScore, evaluateSchedule, fillMissingWeights, rerankSchedules } from '../core/scoring/scoreEngine';
 import { solveSchedules } from '../core/solver/solverEngine';
-import { parseVietnameseCommand, mergeHalfDayOff } from '../core/actions/schedulerActions';
+import { halfDayOffToMatrix, hasSoftMatrixCells } from '../core/timeSlots';
+import { fixIssue, refineProposal, swapCourse, type ActionProposal, type StoreOp, type TradeoffOption } from '../core/assistant/tools';
+import type { Issue } from '../core/assistant/diagnostics';
+import { runAssistantCommand } from '../core/assistant/assistantEngine';
+import { emptyDialogueContext } from '../core/nlp/dialogueContext';
+import type { ChatOp, ClarifyChoice, DialogueContext } from '../core/nlp/types';
 import SolverWorker from '../core/solver/solver.worker.ts?worker';
 
 export const DEMO_COURSE_CODES = ['MI1121', 'AC2060', 'AC2070', 'BF2020', 'SSH1131'];
 
-const DEFAULT_CONSTRAINTS: HardConstraints = {
+export const DEFAULT_CONSTRAINTS: HardConstraints = {
   programs: [],
   wave: 'ALL',
   hideFreshman: false,
   onlyOpenSlots: false,
   allowAltWeeks: true,
   requireLunchBreak: false,
+  minDays: 1,
   maxDays: 6,
+  noOrphanDay: false,
+  orphanMaxPeriods: 3,
   maxPeriodsPerDay: 12,
   minStartMin: 0,
   maxEndMin: 1440,
+  timeMatrix: {},
+  blockedTimeRanges: [],
+  exceptClassIds: [],
   halfDayOff: [],
   detailBusy: [],
   useDetailBusy: false,
@@ -42,10 +55,102 @@ const DEFAULT_CONSTRAINTS: HardConstraints = {
   friendMode: 'soft',
 };
 
+/**
+ * Migrates persisted localStorage state from v0..v3 into v4 (matrix-based constraints, 13 criteria, active timeMatrix weight).
+ */
+export function migratePersistedState(persisted: unknown, fromVersion: number): Record<string, unknown> {
+  if (!persisted || typeof persisted !== 'object') return {};
+  const s = { ...(persisted as Record<string, unknown>) };
+
+  const rawC = (s.constraints && typeof s.constraints === 'object' ? s.constraints : {}) as Partial<HardConstraints>;
+  const hasExistingMatrix = rawC.timeMatrix && typeof rawC.timeMatrix === 'object' && Object.keys(rawC.timeMatrix).length > 0;
+  const legacyMatrix =
+    !hasExistingMatrix && ((rawC.halfDayOff?.length ?? 0) > 0 || (rawC.detailBusy?.length ?? 0) > 0)
+      ? halfDayOffToMatrix(rawC.halfDayOff, rawC.detailBusy, Boolean(rawC.useDetailBusy))
+      : {};
+
+  const minDays = typeof rawC.minDays === 'number' ? Math.max(1, Math.min(6, rawC.minDays)) : 1;
+  const maxDays = typeof rawC.maxDays === 'number' ? Math.max(minDays, Math.min(6, rawC.maxDays)) : 6;
+  const migratedConstraints: HardConstraints = {
+    ...DEFAULT_CONSTRAINTS,
+    ...rawC,
+    minDays,
+    maxDays,
+    noOrphanDay: Boolean(rawC.noOrphanDay),
+    orphanMaxPeriods:
+      typeof rawC.orphanMaxPeriods === 'number' && rawC.orphanMaxPeriods >= 2 && rawC.orphanMaxPeriods <= 4
+        ? rawC.orphanMaxPeriods
+        : 3,
+    timeMatrix: hasExistingMatrix ? { ...rawC.timeMatrix! } : legacyMatrix,
+    blockedTimeRanges: Array.isArray(rawC.blockedTimeRanges) ? [...rawC.blockedTimeRanges] : [],
+    exceptClassIds: Array.isArray(rawC.exceptClassIds) ? [...rawC.exceptClassIds] : [],
+    halfDayOff: [],
+    detailBusy: [],
+    useDetailBusy: false,
+  };
+  s.constraints = migratedConstraints;
+
+  // Migrate weights & priority mode
+  let nextWeights = fillMissingWeights(s.weights as Partial<SortWeights> | undefined);
+  if (s.sortMode === 'priority' && Array.isArray(s.priority) && s.priority.length === 3) {
+    const prio = s.priority as [SortCriterionKey, SortCriterionKey, SortCriterionKey];
+    const prioWeights = fillMissingWeights();
+    prioWeights[prio[0]] = 100;
+    prioWeights[prio[1]] = 65;
+    prioWeights[prio[2]] = 30;
+    nextWeights = prioWeights;
+    s.sortMode = 'weights';
+    s.activePresetId = null;
+  }
+  // Ensure soft TimeMatrix preferences actually take effect for migrated users from v0..v3
+  if (fromVersion < 4 && (nextWeights.timeMatrix ?? 0) === 0) {
+    nextWeights.timeMatrix = 100;
+  }
+  s.weights = nextWeights;
+
+  // Migrate customPresets
+  if (Array.isArray(s.customPresets)) {
+    s.customPresets = (s.customPresets as SortPreset[]).map((p) => ({
+      ...p,
+      weights: fillMissingWeights(p.weights),
+    }));
+  }
+
+  // Recompute bookmark breakdown & metrics so new fields are always populated
+  if (Array.isArray(s.bookmarks)) {
+    const friendIds = migratedConstraints.friendClassIds || [];
+    s.bookmarks = (s.bookmarks as BookmarkedSchedule[]).map((bm) => {
+      if (!bm?.schedule?.units) return bm;
+      const { metrics, breakdown } = evaluateSchedule(bm.schedule.units, friendIds, {
+        timeMatrix: migratedConstraints.timeMatrix,
+        orphanMaxPeriods: migratedConstraints.orphanMaxPeriods,
+      });
+      return {
+        ...bm,
+        schedule: {
+          ...bm.schedule,
+          metrics,
+          breakdown,
+          score: computeWeightedScore(breakdown, nextWeights),
+        },
+      };
+    });
+  }
+
+  return s;
+}
+
 export interface ToastState {
   id: number;
   message: string;
   canUndo: boolean;
+  action?: { label: string; onClick: () => void };
+}
+
+export interface ChatMessageChip {
+  label: string;
+  op: ChatOp;
+  removed?: boolean;
 }
 
 export interface ChatMessage {
@@ -53,6 +158,13 @@ export interface ChatMessage {
   role: 'user' | 'bot';
   text: string;
   tags: string[];
+  loading?: boolean;
+  proposals?: ActionProposal[];
+  conflictSuggestions?: ConflictSuggestion[];
+  tradeoffs?: TradeoffOption[];
+  chips?: ChatMessageChip[];
+  note?: string;
+  clarify?: { question: string; options: ClarifyChoice[] };
 }
 
 interface UndoSnapshot {
@@ -65,6 +177,7 @@ interface UndoSnapshot {
   activePresetId: string | null;
   weights: SortWeights;
   priority: [SortCriterionKey, SortCriterionKey, SortCriterionKey];
+  customPresets: SortPreset[];
 }
 
 interface SchedulerState {
@@ -106,13 +219,15 @@ interface SchedulerState {
   toast: ToastState | null;
   undoStack: UndoSnapshot[];
   chatMessages: ChatMessage[];
+  dialogueContext: DialogueContext;
+  preview: { proposal: ActionProposal } | null;
 
   // Actions
   loadDefaultDataset: () => Promise<void>;
   setCustomDataset: (ds: ParsedDataset) => void;
   setStep: (step: 1 | 2) => void;
   toggleTheme: () => void;
-  showToast: (message: string, canUndo?: boolean) => void;
+  showToast: (message: string, canUndo?: boolean, action?: ToastState['action']) => void;
   dismissToast: () => void;
   undo: () => void;
 
@@ -137,6 +252,10 @@ interface SchedulerState {
 
   // Constraint actions
   updateConstraints: (patch: Partial<HardConstraints>, saveUndo?: boolean) => void;
+  updateTimeMatrix: (nextMatrix: TimeMatrix, saveUndo?: boolean) => void;
+  clearTimeMatrix: () => void;
+  removeExceptClassId: (classId: string) => void;
+  removeBlockedTimeRange: (index: number) => void;
   toggleProgram: (program: string) => void;
   toggleHalfDay: (key: string) => void;
   clearHalfDays: () => void;
@@ -148,6 +267,7 @@ interface SchedulerState {
   setWeights: (patch: Partial<SortWeights>) => void;
   setPriority: (priority: [SortCriterionKey, SortCriterionKey, SortCriterionKey]) => void;
   saveCustomPreset: (label?: string) => void;
+  deleteCustomPreset: (id: string) => void;
   resetWeights: () => void;
 
   // Results & Bookmarks
@@ -161,8 +281,14 @@ interface SchedulerState {
   stopSolve: () => void;
   setSearchLimit: (limit: number) => void;
 
-  // Assistant (Phase 2 rule-based)
+  // Assistant & Preview
   sendChatCommand: (text: string) => void;
+  applyChatChoice: (choice: ClarifyChoice) => void;
+  removeChatChip: (msgId: number, chipIdx: number) => void;
+  runFixIssue: (issue: Issue) => Promise<void>;
+  setPreview: (proposal: ActionProposal | null) => void;
+  applyProposal: (proposal: ActionProposal) => void;
+  resetChat: () => void;
 }
 
 export interface SolverProgressState {
@@ -183,6 +309,10 @@ let solveTimer: ReturnType<typeof setTimeout> | null = null;
 let toastTimer: ReturnType<typeof setTimeout> | null = null;
 let toastSeq = 1;
 let chatSeq = 2;
+let lastWeightUndoAt = 0;
+let pendingSelectScheduleId: string | null = null;
+let pendingFallbackUnits: ScheduleUnit[] | null = null;
+let pendingChatSummaryMsgId: number | null = null;
 
 /** A search runs synchronously inside the worker, so cancelling means replacing the worker. */
 function killWorker() {
@@ -218,6 +348,9 @@ function makeSnapshot(s: SchedulerState): UndoSnapshot {
     constraints: {
       ...s.constraints,
       programs: [...s.constraints.programs],
+      timeMatrix: { ...s.constraints.timeMatrix },
+      blockedTimeRanges: s.constraints.blockedTimeRanges.map((r) => ({ ...r })),
+      exceptClassIds: [...s.constraints.exceptClassIds],
       halfDayOff: [...s.constraints.halfDayOff],
       detailBusy: [...s.constraints.detailBusy],
       excludeTerms: [...s.constraints.excludeTerms],
@@ -227,6 +360,7 @@ function makeSnapshot(s: SchedulerState): UndoSnapshot {
     activePresetId: s.activePresetId,
     weights: { ...s.weights },
     priority: [...s.priority] as [SortCriterionKey, SortCriterionKey, SortCriterionKey],
+    customPresets: s.customPresets.map((p) => ({ ...p, weights: { ...p.weights } })),
   };
 }
 
@@ -275,11 +409,13 @@ export const useSchedulerStore = create<SchedulerState>()(
         currentIdx: 0,
         toast: null,
         undoStack: [],
+        dialogueContext: emptyDialogueContext(),
+        preview: null,
         chatMessages: [
           {
             id: 1,
             role: 'bot',
-            text: 'Gõ yêu cầu tiếng Việt ngắn gọn, mình sẽ dịch sang thao tác trên bộ lọc và xếp hạng (không tự bịa lịch).',
+            text: 'Mô tả lịch bạn muốn bằng lời, mình sẽ chỉnh bộ lọc hoặc tìm cách sửa lịch. Mình không bịa mã lớp, mọi đề xuất đều là lịch có thật.',
             tags: [],
           },
         ],
@@ -334,13 +470,13 @@ export const useSchedulerStore = create<SchedulerState>()(
           set({ theme: next });
         },
 
-        showToast: (message, canUndo = false) => {
+        showToast: (message, canUndo = false, action) => {
           const id = toastSeq++;
-          set({ toast: { id, message, canUndo } });
+          set({ toast: { id, message, canUndo, action } });
           if (toastTimer) clearTimeout(toastTimer);
           toastTimer = setTimeout(() => {
             if (get().toast?.id === id) set({ toast: null });
-          }, canUndo ? 8000 : 5000);
+          }, canUndo || action ? 8000 : 5000);
         },
 
         dismissToast: () => set({ toast: null }),
@@ -359,6 +495,7 @@ export const useSchedulerStore = create<SchedulerState>()(
             activePresetId: prev.activePresetId,
             weights: prev.weights,
             priority: prev.priority,
+            customPresets: prev.customPresets,
             undoStack: stack.slice(0, -1),
             toast: null,
           });
@@ -546,10 +683,66 @@ export const useSchedulerStore = create<SchedulerState>()(
 
         updateConstraints: (patch, saveUndo = false) => {
           if (saveUndo) pushUndo();
+          set((s) => {
+            const next = { ...s.constraints, ...patch };
+            if (patch.maxDays !== undefined && patch.minDays === undefined) {
+              next.minDays = Math.min(next.minDays, next.maxDays);
+            } else if (patch.minDays !== undefined && patch.maxDays === undefined) {
+              next.maxDays = Math.max(next.maxDays, next.minDays);
+            }
+            return {
+              constraints: next,
+              currentIdx: 0,
+            };
+          });
+          scheduleSolve();
+        },
+
+        updateTimeMatrix: (nextMatrix, saveUndo = true) => {
+          if (saveUndo) pushUndo();
           set((s) => ({
-            constraints: { ...s.constraints, ...patch },
+            constraints: { ...s.constraints, timeMatrix: nextMatrix, halfDayOff: [], detailBusy: [], useDetailBusy: false },
+            weights:
+              hasSoftMatrixCells(nextMatrix) && (s.weights.timeMatrix ?? 0) === 0
+                ? { ...s.weights, timeMatrix: 100 }
+                : s.weights,
             currentIdx: 0,
           }));
+          scheduleSolve();
+        },
+
+        clearTimeMatrix: () => {
+          pushUndo();
+          set((s) => ({
+            constraints: { ...s.constraints, timeMatrix: {}, halfDayOff: [], detailBusy: [], useDetailBusy: false },
+            currentIdx: 0,
+          }));
+          scheduleSolve();
+        },
+
+        removeExceptClassId: (classId) => {
+          pushUndo();
+          set((s) => ({
+            constraints: {
+              ...s.constraints,
+              exceptClassIds: s.constraints.exceptClassIds.filter((id) => id !== classId),
+            },
+            currentIdx: 0,
+          }));
+          get().showToast(`Đã bỏ ngoại lệ giờ cho lớp ${classId}.`, true);
+          scheduleSolve();
+        },
+
+        removeBlockedTimeRange: (index) => {
+          pushUndo();
+          set((s) => ({
+            constraints: {
+              ...s.constraints,
+              blockedTimeRanges: s.constraints.blockedTimeRanges.filter((_, i) => i !== index),
+            },
+            currentIdx: 0,
+          }));
+          get().showToast('Đã xóa khung giờ bận cụ thể.', true);
           scheduleSolve();
         },
 
@@ -569,10 +762,17 @@ export const useSchedulerStore = create<SchedulerState>()(
         toggleHalfDay: (key) => {
           pushUndo();
           set((s) => {
-            const list = s.constraints.halfDayOff;
-            const next = list.includes(key) ? list.filter((k) => k !== key) : [...list, key];
+            const [dStr, half] = key.split('-');
+            const d = Number(dStr);
+            const slots = half === 'am' ? [1, 2] : [3, 4, 5];
+            const nextMat: TimeMatrix = { ...s.constraints.timeMatrix };
+            const allBlocked = slots.every((k) => nextMat[`${d}-${k}`] === 'block');
+            for (const k of slots) {
+              if (allBlocked) delete nextMat[`${d}-${k}`];
+              else nextMat[`${d}-${k}`] = 'block';
+            }
             return {
-              constraints: { ...s.constraints, halfDayOff: next, useDetailBusy: false },
+              constraints: { ...s.constraints, timeMatrix: nextMat, halfDayOff: [], detailBusy: [], useDetailBusy: false },
               currentIdx: 0,
             };
           });
@@ -582,17 +782,24 @@ export const useSchedulerStore = create<SchedulerState>()(
         clearHalfDays: () => {
           pushUndo();
           set((s) => ({
-            constraints: { ...s.constraints, halfDayOff: [], detailBusy: [], useDetailBusy: false },
+            constraints: { ...s.constraints, timeMatrix: {}, halfDayOff: [], detailBusy: [], useDetailBusy: false },
             currentIdx: 0,
           }));
           scheduleSolve();
         },
 
         setDetailBusy: (keys) => {
-          set((s) => ({
-            constraints: { ...s.constraints, detailBusy: keys, useDetailBusy: true },
-            currentIdx: 0,
-          }));
+          set((s) => {
+            const nextMat: TimeMatrix = {};
+            for (const [k, v] of Object.entries(s.constraints.timeMatrix || {})) {
+              if (v !== 'block') nextMat[k] = v;
+            }
+            for (const k of keys) nextMat[k] = 'block';
+            return {
+              constraints: { ...s.constraints, timeMatrix: nextMat, halfDayOff: [], detailBusy: [], useDetailBusy: false },
+              currentIdx: 0,
+            };
+          });
           scheduleSolve();
         },
 
@@ -600,18 +807,41 @@ export const useSchedulerStore = create<SchedulerState>()(
           pushUndo();
           const s = get();
           switch (fix.type) {
-            case 'clearHalfDay':
+            case 'clearMatrixBlock': {
+              const nextMat = { ...s.constraints.timeMatrix };
+              delete nextMat[fix.key];
               set({
-                constraints: {
-                  ...s.constraints,
-                  halfDayOff: s.constraints.halfDayOff.filter((k) => k !== fix.key),
-                },
+                constraints: { ...s.constraints, timeMatrix: nextMat },
                 currentIdx: 0,
               });
               break;
-            case 'clearAllBusy':
+            }
+            case 'clearAllBlocks': {
+              const softOnly: TimeMatrix = {};
+              for (const [k, v] of Object.entries(s.constraints.timeMatrix || {})) {
+                if (v !== 'block') softOnly[k] = v;
+              }
               set({
-                constraints: { ...s.constraints, halfDayOff: [], detailBusy: [], useDetailBusy: false },
+                constraints: { ...s.constraints, timeMatrix: softOnly, blockedTimeRanges: [], halfDayOff: [], detailBusy: [], useDetailBusy: false },
+                currentIdx: 0,
+              });
+              break;
+            }
+            case 'clearBlockedRanges':
+              set({
+                constraints: { ...s.constraints, blockedTimeRanges: [] },
+                currentIdx: 0,
+              });
+              break;
+            case 'relaxMinDays':
+              set({
+                constraints: { ...s.constraints, minDays: 1 },
+                currentIdx: 0,
+              });
+              break;
+            case 'relaxNoOrphanDay':
+              set({
+                constraints: { ...s.constraints, noOrphanDay: false },
                 currentIdx: 0,
               });
               break;
@@ -684,51 +914,75 @@ export const useSchedulerStore = create<SchedulerState>()(
         },
 
         applyPreset: (presetId) => {
-          const all = [...SORT_PRESETS, ...get().customPresets];
+          const s = get();
+          const all = [...SORT_PRESETS, ...s.customPresets];
           const found = all.find((p) => p.id === presetId);
           if (!found) return;
-          const nextWeights = { ...found.weights };
-          const reranked = rerankSchedules(get().results, 'presets', nextWeights, get().priority);
+          pushUndo();
+          const prevIdx = s.currentIdx;
+          const viewingId = s.results[prevIdx]?.id;
+          const nextWeights = fillMissingWeights(found.weights);
+          const reranked = rerankSchedules(s.results, 'presets', nextWeights, s.priority);
+          const newIdx = viewingId ? reranked.findIndex((r) => r.id === viewingId) : 0;
+          const resolvedIdx = newIdx >= 0 ? newIdx : 0;
           set({
             sortMode: 'presets',
             activePresetId: found.id,
             weights: nextWeights,
             results: reranked,
-            currentIdx: 0,
+            currentIdx: resolvedIdx,
           });
+          if (newIdx > 0 && newIdx !== prevIdx) {
+            get().showToast(`Phương án bạn đang xem giờ đứng thứ ${newIdx + 1}`, false, {
+              label: 'Xem phương án đứng đầu',
+              onClick: () => get().setCurrentIdx(0),
+            });
+          }
           if (needsFullResolve(get())) scheduleSolve(100);
         },
 
         setWeights: (patch) => {
-          const nextWeights = { ...get().weights, ...patch };
-          const reranked = rerankSchedules(get().results, 'weights', nextWeights, get().priority);
+          const now = Date.now();
+          if (now - lastWeightUndoAt > 1500) {
+            pushUndo();
+          }
+          lastWeightUndoAt = now;
+          const s = get();
+          const prevIdx = s.currentIdx;
+          const viewingId = s.results[prevIdx]?.id;
+          const nextWeights = { ...s.weights, ...patch };
+          const reranked = rerankSchedules(s.results, 'weights', nextWeights, s.priority);
+          const newIdx = viewingId ? reranked.findIndex((r) => r.id === viewingId) : 0;
+          const resolvedIdx = newIdx >= 0 ? newIdx : 0;
           set({
             sortMode: 'weights',
-            activePresetId: null,
+            // Keep activePresetId as the base preset hint for "Tùy chỉnh (từ ...)"
             weights: nextWeights,
             results: reranked,
-            currentIdx: 0,
+            currentIdx: resolvedIdx,
           });
+          if (newIdx > 0 && newIdx !== prevIdx) {
+            get().showToast(`Phương án bạn đang xem giờ đứng thứ ${newIdx + 1}`, false, {
+              label: 'Xem phương án đứng đầu',
+              onClick: () => get().setCurrentIdx(0),
+            });
+          }
           if (needsFullResolve(get())) scheduleSolve(180);
         },
 
         setPriority: (priority) => {
-          const reranked = rerankSchedules(get().results, 'priority', get().weights, priority);
-          set({
-            sortMode: 'priority',
-            activePresetId: null,
-            priority,
-            results: reranked,
-            currentIdx: 0,
-          });
-          if (needsFullResolve(get())) scheduleSolve(100);
+          const nextWeights = fillMissingWeights();
+          nextWeights[priority[0]] = 100;
+          nextWeights[priority[1]] = 65;
+          nextWeights[priority[2]] = 30;
+          get().setWeights(nextWeights);
         },
 
         saveCustomPreset: (label) => {
           const idx = get().customPresets.length + 1;
           const np: SortPreset = {
             id: `custom-${Date.now()}`,
-            label: label?.trim() || `Mẫu của tôi #${idx}`,
+            label: label?.trim() || `Mẫu của tôi ${idx}`,
             weights: { ...get().weights },
             isCustom: true,
           };
@@ -738,6 +992,17 @@ export const useSchedulerStore = create<SchedulerState>()(
             activePresetId: np.id,
           }));
           get().showToast(`Đã lưu "${np.label}".`);
+        },
+
+        deleteCustomPreset: (id) => {
+          const target = get().customPresets.find((p) => p.id === id);
+          if (!target) return;
+          pushUndo();
+          set((s) => ({
+            customPresets: s.customPresets.filter((p) => p.id !== id),
+            activePresetId: s.activePresetId === id ? null : s.activePresetId,
+          }));
+          get().showToast(`Đã xóa mẫu "${target.label}".`, true);
         },
 
         resetWeights: () => {
@@ -841,7 +1106,31 @@ export const useSchedulerStore = create<SchedulerState>()(
           };
 
           const applyOutput = (output: SolverOutput) => {
-            set({
+            let nextIdx = 0;
+            if (pendingSelectScheduleId) {
+              const found = output.results.findIndex((r) => r.id === pendingSelectScheduleId);
+              if (found >= 0) {
+                nextIdx = found;
+                pendingSelectScheduleId = null;
+                pendingFallbackUnits = null;
+              } else if (pendingFallbackUnits && pendingFallbackUnits.length > 0) {
+                // Guarantee exact timetable by pinning all classes of the proposed schedule once.
+                const fallbackUnits = pendingFallbackUnits;
+                pendingFallbackUnits = null;
+                const nextPins: Record<string, string> = {};
+                for (const u of fallbackUnits) {
+                  nextPins[u.isLabTrack ? `${u.courseCode}:TN` : u.courseCode] = u.primaryClassId;
+                }
+                set({ pinnedClasses: nextPins });
+                scheduleSolve(10);
+                return;
+              } else {
+                pendingSelectScheduleId = null;
+              }
+            }
+            const summaryMsgId = pendingChatSummaryMsgId;
+            pendingChatSummaryMsgId = null;
+            set((st) => ({
               solving: false,
               progress: null,
               results: output.results,
@@ -851,8 +1140,43 @@ export const useSchedulerStore = create<SchedulerState>()(
               elapsedMs: output.elapsedMs,
               conflict: output.conflict,
               courseCandidateCounts: output.courseCandidateCounts || {},
-              currentIdx: 0,
-            });
+              currentIdx: nextIdx,
+              chatMessages:
+                summaryMsgId !== null
+                  ? st.chatMessages.map((m) => {
+                      if (m.id !== summaryMsgId) return m;
+                      if (output.results.length === 0) {
+                        return {
+                          ...m,
+                          text: 'Đã cập nhật bộ lọc nhưng còn 0 lịch hợp lệ. Bạn có thể bấm × trên chip hoặc chọn gợi ý bên dưới:',
+                          conflictSuggestions: output.conflict?.suggestions ?? [],
+                        };
+                      }
+                      const top = output.results[0];
+                      const avoidedCells = (m.chips ?? [])
+                        .flatMap((c) => (!c.removed && c.op.kind === 'matrix' && c.op.value === -1 ? c.op.cells : []));
+                      const stillHitsAvoid = avoidedCells.length > 0 && top.metrics.matrixHits.avoid > 0;
+                      const baseText = `Đã cập nhật bộ lọc. Còn ${output.totalFound.toLocaleString('vi-VN')}${output.capped || output.pruned ? '+' : ''} lịch, phương án đầu ${top.score} điểm.`;
+                      return {
+                        ...m,
+                        text: stillHitsAvoid
+                          ? `${baseText} Lưu ý: phương án đầu vẫn còn ${top.metrics.matrixHits.avoid} ca rơi vào ô Né vì các lịch khác thấp điểm hơn hoặc bị trùng.`
+                          : baseText,
+                        clarify: stillHitsAvoid
+                          ? {
+                              question: 'Muốn bỏ hẳn các ca ở ô Né này?',
+                              options: [
+                                {
+                                  label: 'Chặn cứng luôn',
+                                  ops: [{ kind: 'matrix', cells: avoidedCells, value: 'block' }],
+                                },
+                              ],
+                            }
+                          : m.clarify,
+                      };
+                    })
+                  : st.chatMessages,
+            }));
           };
 
           const worker = getWorker();
@@ -920,50 +1244,471 @@ export const useSchedulerStore = create<SchedulerState>()(
           if (!coveredAll || (limit > 0 && limit < prev.totalFound)) scheduleSolve(10);
         },
 
-        sendChatCommand: (text) => {
-          const clean = text.trim();
-          if (!clean) return;
-          const cmd = parseVietnameseCommand(clean);
+        setPreview: (proposal) => {
+          set({ preview: proposal ? { proposal } : null });
+        },
 
-          const userMsg: ChatMessage = { id: chatSeq++, role: 'user', text: clean, tags: [] };
-          const botMsg: ChatMessage = { id: chatSeq++, role: 'bot', text: cmd.reply, tags: cmd.tags };
+        applyProposal: (proposal) => {
+          const s = get();
+          pushUndo();
+          const applyOps = (ops: StoreOp[]) => {
+            const nextPinned = { ...s.pinnedClasses };
+            let nextExcluded = [...s.excludedClasses];
+            let nextConstraints: HardConstraints = {
+              ...s.constraints,
+              timeMatrix: { ...s.constraints.timeMatrix },
+              blockedTimeRanges: s.constraints.blockedTimeRanges.map((r) => ({ ...r })),
+              exceptClassIds: [...s.constraints.exceptClassIds],
+            };
+            let nextWeights: SortWeights = { ...s.weights };
 
-          if (cmd.tags.length > 0) pushUndo();
-
-          set((s) => ({ chatMessages: [...s.chatMessages, userMsg, botMsg] }));
-
-          if (cmd.addHalfDayOff || cmd.removeHalfDayOff) {
-            const nextHalfDays = mergeHalfDayOff(get().constraints, cmd.addHalfDayOff, cmd.removeHalfDayOff);
-            get().updateConstraints({ halfDayOff: nextHalfDays, useDetailBusy: false });
-          }
-          if (cmd.maxDays !== undefined) {
-            get().updateConstraints({ maxDays: cmd.maxDays });
-          }
-          if (cmd.pinClassId) {
-            const ds = get().dataset;
-            if (ds) {
-              for (const code of get().selectedCourses) {
-                const info = ds.courses[code];
-                if (!info) continue;
-                const match = [...info.mainUnits, ...info.labUnits].find((u) => u.classIds.includes(cmd.pinClassId!));
-                if (match) {
-                  get().pinClass(match.isLabTrack ? `${code}:TN` : code, match.primaryClassId);
+            for (const op of ops) {
+              switch (op.kind) {
+                case 'pin':
+                  nextPinned[op.courseCode] = op.classId;
+                  nextExcluded = nextExcluded.filter((id) => id !== op.classId);
                   break;
+                case 'unpin':
+                  delete nextPinned[op.courseCode];
+                  break;
+                case 'exclude':
+                  if (!nextExcluded.includes(op.classId)) nextExcluded.push(op.classId);
+                  for (const [k, v] of Object.entries(nextPinned)) {
+                    if (v === op.classId) delete nextPinned[k];
+                  }
+                  break;
+                case 'except':
+                  if (!nextConstraints.exceptClassIds.includes(op.classId)) {
+                    nextConstraints.exceptClassIds.push(op.classId);
+                  }
+                  break;
+                case 'updateConstraints':
+                  nextConstraints = { ...nextConstraints, ...op.patch };
+                  break;
+                case 'setWeight':
+                  nextWeights[op.key] = op.value;
+                  break;
+                case 'setMatrix':
+                  for (const k of op.cells) {
+                    if (op.value === 0) delete nextConstraints.timeMatrix[k];
+                    else nextConstraints.timeMatrix[k] = op.value;
+                  }
+                  break;
+              }
+            }
+            return { nextPinned, nextExcluded, nextConstraints, nextWeights };
+          };
+
+          const { nextPinned, nextExcluded, nextConstraints, nextWeights } = applyOps(proposal.apply);
+          pendingSelectScheduleId = proposal.schedule.id;
+          pendingFallbackUnits = proposal.schedule.units;
+          set({
+            pinnedClasses: nextPinned,
+            excludedClasses: nextExcluded,
+            constraints: nextConstraints,
+            weights: nextWeights,
+            preview: null,
+          });
+          get().showToast(`Đã áp dụng ${proposal.title}.`, true);
+          scheduleSolve(10);
+        },
+
+        runFixIssue: async (issue) => {
+          const s = get();
+          if (!s.dataset) return;
+          const userMsg: ChatMessage = {
+            id: chatSeq++,
+            role: 'user',
+            text: `Tìm cách sửa: ${issue.title}`,
+            tags: [],
+          };
+          const loadingId = chatSeq++;
+          const loadingMsg: ChatMessage = {
+            id: loadingId,
+            role: 'bot',
+            text: 'Đang tìm cách sửa…',
+            tags: [],
+            loading: true,
+          };
+          set((st) => ({ chatMessages: [...st.chatMessages, userMsg, loadingMsg] }));
+
+          const cur = s.results[s.currentIdx] || null;
+          const result = await fixIssue(issue, {
+            dataset: s.dataset,
+            selectedCourses: s.selectedCourses,
+            includeLabCourses: s.includeLabCourses,
+            pinnedClasses: s.pinnedClasses,
+            excludedClasses: s.excludedClasses,
+            constraints: s.constraints,
+            weights: s.weights,
+            currentSchedule: cur,
+            existingResults: s.results,
+          });
+
+          set((st) => ({
+            dialogueContext: {
+              ...st.dialogueContext,
+              lastProposals: result.proposals,
+              focusedProposalIdx: result.proposals.length > 0 ? 0 : null,
+              lastMentionedCourses: result.mentionedCourses ?? st.dialogueContext.lastMentionedCourses,
+              lastMentionedDays: result.mentionedDays ?? st.dialogueContext.lastMentionedDays,
+            },
+            chatMessages: st.chatMessages.map((m) =>
+              m.id === loadingId
+                ? {
+                    ...m,
+                    text: result.summary,
+                    loading: false,
+                    proposals: result.proposals,
+                    conflictSuggestions: result.conflictSuggestions,
+                  }
+                : m
+            ),
+          }));
+        },
+
+        resetChat: () => {
+          set({
+            preview: null,
+            dialogueContext: emptyDialogueContext(),
+            chatMessages: [
+              {
+                id: chatSeq++,
+                role: 'bot',
+                text: 'Mô tả lịch bạn muốn bằng lời, mình sẽ chỉnh bộ lọc hoặc tìm cách sửa lịch. Mình không bịa mã lớp, mọi đề xuất đều là lịch có thật.',
+                tags: [],
+              },
+            ],
+          });
+        },
+
+        applyChatChoice: (choice) => {
+          if (choice.ops.length === 0) return;
+          const s = get();
+          let pushedUndo = false;
+          for (const op of choice.ops) {
+            if (op.kind === 'tool') {
+              if (!s.dataset) continue;
+              const loadingId = chatSeq++;
+              set((st) => ({
+                chatMessages: [
+                  ...st.chatMessages,
+                  { id: loadingId, role: 'bot', text: 'Đang tìm phương án…', tags: [], loading: true },
+                ],
+              }));
+              const toolCtx = {
+                dataset: s.dataset,
+                selectedCourses: s.selectedCourses,
+                includeLabCourses: s.includeLabCourses,
+                pinnedClasses: s.pinnedClasses,
+                excludedClasses: s.excludedClasses,
+                constraints: s.constraints,
+                weights: s.weights,
+                currentSchedule: s.results[s.currentIdx] || null,
+              };
+              const run = async () => {
+                if (op.tool === 'swapCourse' && op.args?.courseCode) {
+                  return swapCourse(op.args.courseCode, op.args.want ?? {}, toolCtx);
                 }
+                if (op.tool === 'refineProposal') {
+                  const idx = op.args?.proposalIdx ?? s.dialogueContext.focusedProposalIdx ?? 0;
+                  const prop = s.dialogueContext.lastProposals[idx];
+                  if (prop) {
+                    return refineProposal(prop, op.args?.keepCourses ?? [], { swap: op.args?.swap }, toolCtx);
+                  }
+                }
+                return null;
+              };
+              void run().then((result) => {
+                if (!result) {
+                  set((st) => ({
+                    chatMessages: st.chatMessages.map((m) =>
+                      m.id === loadingId ? { ...m, text: 'Không thực hiện được lựa chọn này.', loading: false } : m
+                    ),
+                  }));
+                  return;
+                }
+                set((st) => ({
+                  dialogueContext: {
+                    ...st.dialogueContext,
+                    lastProposals: result.proposals,
+                    focusedProposalIdx: result.proposals.length > 0 ? 0 : null,
+                    lastMentionedCourses: result.mentionedCourses ?? st.dialogueContext.lastMentionedCourses,
+                    lastMentionedDays: result.mentionedDays ?? st.dialogueContext.lastMentionedDays,
+                  },
+                  chatMessages: st.chatMessages.map((m) =>
+                    m.id === loadingId
+                      ? {
+                          ...m,
+                          text: result.summary,
+                          loading: false,
+                          proposals: result.proposals,
+                          conflictSuggestions: result.conflictSuggestions,
+                        }
+                      : m
+                  ),
+                }));
+              });
+            } else {
+              if (!pushedUndo) {
+                pushUndo();
+                pushedUndo = true;
+              }
+              if (op.kind === 'matrix') {
+                const nextMat: TimeMatrix = { ...get().constraints.timeMatrix };
+                for (const k of op.cells) {
+                  if (op.value === 0) delete nextMat[k];
+                  else nextMat[k] = op.value;
+                }
+                get().updateConstraints({ timeMatrix: nextMat });
+              } else if (op.kind === 'constraint') {
+                get().updateConstraints(op.patch);
+              } else if (op.kind === 'weight') {
+                get().setWeights({ [op.key]: op.level });
+              } else if (op.kind === 'preset') {
+                get().applyPreset(op.id);
               }
             }
           }
-          if (cmd.excludeClassId) {
-            get().excludeClass(cmd.excludeClassId);
+          if (pushedUndo) {
+            get().showToast(`Đã áp dụng: ${choice.label}`, true);
           }
-          if (cmd.presetId) {
-            get().applyPreset(cmd.presetId);
+        },
+
+        removeChatChip: (msgId, chipIdx) => {
+          const s = get();
+          const msg = s.chatMessages.find((m) => m.id === msgId);
+          const chip = msg?.chips?.[chipIdx];
+          if (!chip || chip.removed) return;
+
+          pushUndo();
+          const op = chip.op;
+          if (op.kind === 'matrix') {
+            const nextMat: TimeMatrix = { ...get().constraints.timeMatrix };
+            for (const k of op.cells) delete nextMat[k];
+            get().updateConstraints({ timeMatrix: nextMat });
+          } else if (op.kind === 'constraint') {
+            const resetPatch: Partial<HardConstraints> = {};
+            if (op.patch.maxDays !== undefined) resetPatch.maxDays = 6;
+            if (op.patch.minDays !== undefined) resetPatch.minDays = 1;
+            if (op.patch.maxEndMin !== undefined) resetPatch.maxEndMin = 1440;
+            if (op.patch.minStartMin !== undefined) resetPatch.minStartMin = 0;
+            if (op.patch.maxPeriodsPerDay !== undefined) resetPatch.maxPeriodsPerDay = 12;
+            if (op.patch.requireLunchBreak !== undefined) resetPatch.requireLunchBreak = false;
+            if (op.patch.onlyOpenSlots !== undefined) resetPatch.onlyOpenSlots = false;
+            if (op.patch.noOrphanDay !== undefined) resetPatch.noOrphanDay = false;
+            if (op.patch.blockedTimeRanges !== undefined) {
+              const toRemove = new Set(op.patch.blockedTimeRanges.map((r) => `${r.day}-${r.startMin}-${r.endMin}`));
+              resetPatch.blockedTimeRanges = get().constraints.blockedTimeRanges.filter(
+                (r) => !toRemove.has(`${r.day}-${r.startMin}-${r.endMin}`)
+              );
+            }
+            if (op.patch.excludeTerms !== undefined) {
+              const toRemove = new Set(op.patch.excludeTerms);
+              resetPatch.excludeTerms = get().constraints.excludeTerms.filter((t) => !toRemove.has(t));
+            }
+            if (op.patch.friendClassIds !== undefined) {
+              const toRemove = new Set(op.patch.friendClassIds);
+              resetPatch.friendClassIds = get().constraints.friendClassIds.filter((id) => !toRemove.has(id));
+            }
+            get().updateConstraints(resetPatch);
+          } else if (op.kind === 'except') {
+            get().removeExceptClassId(op.classId);
+          } else if (op.kind === 'exclude') {
+            get().restoreClass(op.classId);
+          } else if (op.kind === 'pin') {
+            for (const [k, v] of Object.entries(get().pinnedClasses)) {
+              if (v === op.classId) get().unpinClass(k);
+            }
           }
+
+          set((st) => ({
+            chatMessages: st.chatMessages.map((m) =>
+              m.id === msgId && m.chips
+                ? {
+                    ...m,
+                    chips: m.chips.map((c, idx) => (idx === chipIdx ? { ...c, removed: true } : c)),
+                  }
+                : m
+            ),
+          }));
+          get().showToast(`Đã bỏ: ${chip.label}`, true);
+        },
+
+        sendChatCommand: (text) => {
+          const clean = text.trim();
+          if (!clean) return;
+          const s = get();
+          if (!s.dataset) return;
+
+          const userMsg: ChatMessage = { id: chatSeq++, role: 'user', text: clean, tags: [] };
+          const loadingId = chatSeq++;
+          const loadingMsg: ChatMessage = {
+            id: loadingId,
+            role: 'bot',
+            text: 'Đang phân tích…',
+            tags: [],
+            loading: true,
+          };
+          set((st) => ({ chatMessages: [...st.chatMessages, userMsg, loadingMsg] }));
+
+          const currentSchedule = s.results[s.currentIdx] || null;
+          void runAssistantCommand({
+            text: clean,
+            dataset: s.dataset,
+            selectedCourses: s.selectedCourses,
+            includeLabCourses: s.includeLabCourses,
+            pinnedClasses: s.pinnedClasses,
+            excludedClasses: s.excludedClasses,
+            constraints: s.constraints,
+            weights: s.weights,
+            currentSchedule,
+            existingResults: s.results,
+            totalFound: s.totalFound,
+            context: s.dialogueContext,
+          }).then((res) => {
+            const directOps = res.directOps;
+            if (directOps.length > 0 && !(directOps.length === 1 && directOps[0].kind === 'undo')) {
+              pushUndo();
+            }
+
+            // Apply direct ops immediately
+            let matrixPatch: TimeMatrix | null = null;
+            let constraintPatch: Partial<HardConstraints> = {};
+            let hasConstraintPatch = false;
+            let triggeredSolve = false;
+            let hasOnlyRerank = false;
+            let isUndoOnly = directOps.length === 1 && directOps[0].kind === 'undo';
+
+            for (const op of directOps) {
+              if (op.kind === 'undo') {
+                get().undo();
+              } else if (op.kind === 'matrix') {
+                matrixPatch = matrixPatch ?? { ...get().constraints.timeMatrix };
+                for (const k of op.cells) {
+                  if (op.value === 0) delete matrixPatch[k];
+                  else matrixPatch[k] = op.value;
+                }
+              } else if (op.kind === 'constraint') {
+                hasConstraintPatch = true;
+                if (op.patch.blockedTimeRanges) {
+                  const existing = constraintPatch.blockedTimeRanges ?? get().constraints.blockedTimeRanges;
+                  constraintPatch = {
+                    ...constraintPatch,
+                    blockedTimeRanges: [...existing, ...op.patch.blockedTimeRanges],
+                  };
+                } else if (op.patch.excludeTerms) {
+                  const existing = constraintPatch.excludeTerms ?? get().constraints.excludeTerms;
+                  constraintPatch = {
+                    ...constraintPatch,
+                    excludeTerms: Array.from(new Set([...existing, ...op.patch.excludeTerms])),
+                  };
+                } else if (op.patch.friendClassIds) {
+                  const existing = constraintPatch.friendClassIds ?? get().constraints.friendClassIds;
+                  constraintPatch = {
+                    ...constraintPatch,
+                    friendClassIds: Array.from(new Set([...existing, ...op.patch.friendClassIds])),
+                  };
+                } else {
+                  constraintPatch = { ...constraintPatch, ...op.patch };
+                }
+              } else if (op.kind === 'except') {
+                const cur = constraintPatch.exceptClassIds ?? get().constraints.exceptClassIds;
+                if (!cur.includes(op.classId)) {
+                  hasConstraintPatch = true;
+                  constraintPatch = { ...constraintPatch, exceptClassIds: [...cur, op.classId] };
+                }
+              } else if (op.kind === 'weight') {
+                get().setWeights({ [op.key]: op.level });
+                hasOnlyRerank = true;
+              } else if (op.kind === 'preset') {
+                get().applyPreset(op.id);
+                hasOnlyRerank = true;
+              } else if (op.kind === 'exclude') {
+                get().excludeClass(op.classId);
+                triggeredSolve = true;
+              } else if (op.kind === 'pin') {
+                const ds = get().dataset;
+                if (ds) {
+                  for (const code of get().selectedCourses) {
+                    const info = ds.courses[code];
+                    if (!info) continue;
+                    const match = [...info.mainUnits, ...info.labUnits].find((u) => u.classIds.includes(op.classId));
+                    if (match) {
+                      get().pinClass(match.isLabTrack ? `${code}:TN` : code, match.primaryClassId);
+                      triggeredSolve = true;
+                      break;
+                    }
+                  }
+                }
+              }
+            }
+
+            if (matrixPatch || hasConstraintPatch) {
+              triggeredSolve = true;
+              if (!res.toolResult && directOps.length > 0 && !isUndoOnly) {
+                pendingChatSummaryMsgId = loadingId;
+              }
+              const autoBoostTimeMatrix =
+                matrixPatch !== null && hasSoftMatrixCells(matrixPatch) && (get().weights.timeMatrix ?? 0) === 0;
+              if (autoBoostTimeMatrix) {
+                set((st) => ({ weights: { ...st.weights, timeMatrix: 100 } }));
+              }
+              get().updateConstraints({
+                ...(matrixPatch ? { timeMatrix: matrixPatch } : {}),
+                ...constraintPatch,
+              });
+            }
+
+            let replyText = res.reply;
+            if (!res.toolResult && directOps.length > 0 && !isUndoOnly) {
+              if (triggeredSolve) {
+                pendingChatSummaryMsgId = loadingId;
+              } else if (hasOnlyRerank) {
+                const stAfter = get();
+                replyText =
+                  stAfter.results.length > 0
+                    ? `Đã xếp hạng lại. Còn ${stAfter.totalFound.toLocaleString('vi-VN')}${stAfter.capped || stAfter.pruned ? '+' : ''} lịch, phương án đầu ${stAfter.results[0].score} điểm.`
+                    : 'Đã cập nhật tiêu chí ưu tiên.';
+              }
+            }
+
+            const chips: ChatMessageChip[] = res.parse.chips
+              .filter((c) => res.parse.ops[c.opIndex] && res.parse.ops[c.opIndex].kind !== 'undo')
+              .map((c) => ({
+                label: c.label,
+                op: res.parse.ops[c.opIndex],
+              }));
+
+            set((st) => ({
+              dialogueContext: res.nextContextPatch
+                ? { ...st.dialogueContext, ...res.nextContextPatch }
+                : st.dialogueContext,
+              chatMessages: st.chatMessages.map((m) =>
+                m.id === loadingId
+                  ? {
+                      ...m,
+                      text: replyText,
+                      loading: false,
+                      tags: chips.map((c) => c.label),
+                      chips,
+                      note: res.parse.note,
+                      clarify: res.parse.clarify,
+                      proposals: res.toolResult?.proposals,
+                      conflictSuggestions: res.toolResult?.conflictSuggestions,
+                      tradeoffs: res.toolResult?.tradeoffs,
+                    }
+                  : m
+              ),
+            }));
+          });
         },
       };
     },
     {
       name: 'smart-tkb-hust-v2',
+      version: 4,
+      migrate: migratePersistedState,
       partialize: (s) => ({
         selectedCourses: s.selectedCourses,
         pinnedClasses: s.pinnedClasses,

@@ -1,15 +1,19 @@
 import { useState } from 'react';
 import { useSchedulerStore } from '../store/useSchedulerStore';
 import { SORT_CRITERIA, analyzeSchedule } from '../core/scoring/scoreEngine';
+import { hasSoftMatrixCells } from '../core/timeSlots';
 import { formatClassIds, type CopyFormat } from '../core/export/copyClassIds';
 
 interface InsightsDrawerProps {
   onOpenTuneWeights: () => void;
+  onFixIssueKind?: (criterionKey: string) => void;
 }
 
-export function InsightsDrawer({ onOpenTuneWeights }: InsightsDrawerProps) {
+export function InsightsDrawer({ onOpenTuneWeights, onFixIssueKind }: InsightsDrawerProps) {
   const results = useSchedulerStore((s) => s.results);
   const currentIdx = useSchedulerStore((s) => s.currentIdx);
+  const weights = useSchedulerStore((s) => s.weights);
+  const constraints = useSchedulerStore((s) => s.constraints);
   const showToast = useSchedulerStore((s) => s.showToast);
   const [copyFmt, setCopyFmt] = useState<CopyFormat>('comma');
 
@@ -69,37 +73,76 @@ export function InsightsDrawer({ onOpenTuneWeights }: InsightsDrawerProps) {
         </div>
       </div>
 
-      {/* Score Breakdown */}
-      <div className="space-y-2 pt-4 border-t border-[var(--border)]">
-        <div className="flex items-center justify-between">
-          <h3 className="font-semibold">Điểm thành phần</h3>
+      {/* Why this score? */}
+      <div className="space-y-2.5 pt-4 border-t border-[var(--border)]">
+        <div className="flex items-center justify-between gap-2">
+          <h3 className="font-semibold">Vì sao được {schedule.score} điểm?</h3>
           <button
             type="button"
             onClick={onOpenTuneWeights}
-            className="text-[var(--link)] hover:underline cursor-pointer"
+            className="text-[var(--link)] hover:underline cursor-pointer text-[13px] shrink-0"
           >
-            Chỉnh trọng số
+            Chỉnh điều bạn coi trọng
           </button>
         </div>
-        <div className="space-y-2 tabular-nums">
-          {SORT_CRITERIA.map((c) => {
-            const val = schedule.breakdown[c.key];
-            return (
-              <div key={c.key} className="space-y-0.5">
-                <div className="flex justify-between">
-                  <span className="text-[var(--muted-foreground)]">{c.label}</span>
-                  <span className="font-mono font-medium">{val}</span>
-                </div>
-                <div className="h-1.5 rounded-full bg-[var(--secondary)] overflow-hidden">
-                  <div
-                    className="h-full rounded-full"
-                    style={{ width: `${val}%`, backgroundColor: val >= 70 ? 'var(--success)' : val >= 40 ? 'var(--primary)' : 'var(--warning)' }}
-                  />
-                </div>
-              </div>
-            );
-          })}
-        </div>
+        {(() => {
+          const hasSoftMat = hasSoftMatrixCells(constraints.timeMatrix);
+          const sumW = SORT_CRITERIA.reduce((acc, c) => acc + Math.max(0, Number(weights[c.key] || 0)), 0);
+          const losses = SORT_CRITERIA.map((c) => {
+            const w = Math.max(0, Number(weights[c.key] || 0));
+            const val = schedule.breakdown[c.key] ?? 50;
+            const lost = sumW > 0 ? (w * (100 - val)) / sumW : 0;
+            return { c, w, lost };
+          })
+            .filter((item) => {
+              if (item.w <= 0 || item.lost < 1) return false;
+              if (item.c.key === 'timeMatrix' && !hasSoftMat) return false;
+              if (item.c.key === 'friendMatch' && schedule.metrics.friendTotal === 0) return false;
+              return true;
+            })
+            .sort((a, b) => b.lost - a.lost);
+
+          const ignored = SORT_CRITERIA.filter((c) => Number(weights[c.key] || 0) === 0);
+          const fixable = new Set(['noOrphanDays', 'sleepIn', 'minGaps', 'finishEarly', 'lunchBreak', 'noMarathon', 'timeMatrix']);
+
+          return (
+            <div className="space-y-2 tabular-nums">
+              {losses.length === 0 ? (
+                <p className="text-[13px] text-[var(--success)] m-0">Lịch này gần như đạt điểm tối đa theo ưu tiên của bạn.</p>
+              ) : (
+                <ul className="list-none m-0 p-0 space-y-1.5">
+                  {losses.map(({ c, lost }) => (
+                    <li
+                      key={c.key}
+                      className="flex items-center justify-between gap-2 rounded-lg border border-[var(--border)] bg-[var(--background)] px-2.5 py-2 text-[13px]"
+                    >
+                      <div className="min-w-0">
+                        <span className="font-semibold text-[var(--warning)]">−{Math.round(lost)} điểm</span>
+                        <span className="text-[var(--muted-foreground)]"> · </span>
+                        <span className="font-medium">{c.label}</span>
+                        <span className="text-[var(--muted-foreground)]"> · {c.measure(schedule.metrics, constraints)}</span>
+                      </div>
+                      {onFixIssueKind && fixable.has(c.key) && (
+                        <button
+                          type="button"
+                          onClick={() => onFixIssueKind(c.key)}
+                          className="text-xs font-semibold text-[var(--link)] hover:underline cursor-pointer shrink-0"
+                        >
+                          Sửa
+                        </button>
+                      )}
+                    </li>
+                  ))}
+                </ul>
+              )}
+              {ignored.length > 0 && (
+                <p className="m-0 pt-1 text-xs text-[var(--muted-foreground)]">
+                  Không tính: {ignored.map((c) => c.label).join(', ')} (bạn để Kệ)
+                </p>
+              )}
+            </div>
+          );
+        })()}
       </div>
 
       {/* Registration Class IDs */}

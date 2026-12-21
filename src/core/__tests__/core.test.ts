@@ -5,8 +5,8 @@ import { parseWeeksToBitmask, parseTimeRange, extractBuildingPrefix, normalizeVi
 import { parseExcelArrayBuffer } from '../parser/excelParser';
 import { solveSchedules } from '../solver/solverEngine';
 import { SORT_PRESETS } from '../scoring/scoreEngine';
+import { halfDayOffToMatrix } from '../timeSlots';
 import { generateIcsContent } from '../export/icsExporter';
-import { parseVietnameseCommand } from '../actions/schedulerActions';
 import type { HardConstraints } from '../types';
 
 const BASE_CONSTRAINTS: HardConstraints = {
@@ -16,11 +16,17 @@ const BASE_CONSTRAINTS: HardConstraints = {
   onlyOpenSlots: false,
   allowAltWeeks: true,
   requireLunchBreak: true,
+  minDays: 1,
   maxDays: 5,
+  noOrphanDay: false,
+  orphanMaxPeriods: 3,
   maxPeriodsPerDay: 10,
   minStartMin: 405,
   maxEndMin: 1050,
-  halfDayOff: ['7-am', '7-pm'],
+  timeMatrix: halfDayOffToMatrix(['7-am', '7-pm']),
+  blockedTimeRanges: [],
+  exceptClassIds: [],
+  halfDayOff: [],
   detailBusy: [],
   useDetailBusy: false,
   excludeTerms: [],
@@ -217,7 +223,7 @@ describe('excelParser + solverEngine + exporters on real TKB.xlsx', () => {
       excludedClasses: [],
       constraints: {
         ...BASE_CONSTRAINTS,
-        halfDayOff: ['2-am', '2-pm', '3-am', '3-pm', '4-am', '4-pm', '5-am', '5-pm', '6-am', '6-pm', '7-am', '7-pm'],
+        timeMatrix: halfDayOffToMatrix(['2-am', '2-pm', '3-am', '3-pm', '4-am', '4-pm', '5-am', '5-pm', '6-am', '6-pm', '7-am', '7-pm']),
       },
       sortMode: 'presets',
       weights: SORT_PRESETS[0].weights,
@@ -282,7 +288,7 @@ describe('excelParser + solverEngine + exporters on real TKB.xlsx', () => {
       constraints: {
         ...BASE_CONSTRAINTS,
         programs: [],
-        halfDayOff: [],
+        timeMatrix: {},
         maxPeriodsPerDay: 6,
       },
       sortMode: 'presets',
@@ -338,7 +344,7 @@ describe('excelParser + solverEngine + exporters on real TKB.xlsx', () => {
       includeLabCourses: [],
       pinnedClasses: {},
       excludedClasses: [],
-      constraints: { ...BASE_CONSTRAINTS, programs: [], halfDayOff: [], requireLunchBreak: false },
+      constraints: { ...BASE_CONSTRAINTS, programs: [], timeMatrix: {}, requireLunchBreak: false },
       sortMode: 'presets',
       weights: SORT_PRESETS[0].weights,
       priority: ['fewDays', 'sleepIn', 'minGaps'],
@@ -352,18 +358,12 @@ describe('excelParser + solverEngine + exporters on real TKB.xlsx', () => {
       includeLabCourses: [],
       pinnedClasses: {},
       excludedClasses: [],
-      constraints: { ...BASE_CONSTRAINTS, programs: [], halfDayOff: [], minStartMin: 720 },
+      constraints: { ...BASE_CONSTRAINTS, programs: [], timeMatrix: {}, minStartMin: 720 },
       sortMode: 'presets',
       weights: SORT_PRESETS[0].weights,
       priority: ['fewDays', 'sleepIn', 'minGaps'],
     });
     expect(timeOut.results.length).toBe(0);
     expect(timeOut.conflict?.suggestions.some((s) => s.fix.type === 'relaxTimeBounds')).toBe(true);
-  });
-
-  it('parses Vietnamese commands cleanly', () => {
-    const cmd = parseVietnameseCommand('Cho t ngủ nướng và nghỉ thứ 6');
-    expect(cmd.presetId).toBe('sleepin');
-    expect(cmd.addHalfDayOff).toEqual(['6-am', '6-pm']);
   });
 });

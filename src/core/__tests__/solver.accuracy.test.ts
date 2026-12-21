@@ -16,6 +16,7 @@ import path from 'node:path';
 import { describe, expect, it } from 'vitest';
 import { findReplacements, solveSchedules } from '../solver/solverEngine';
 import { computePeakDailyPeriods, computeWeightedScore, evaluateSchedule, sessionPeriods, SORT_PRESETS } from '../scoring/scoreEngine';
+import { halfDayOffToMatrix, sessionSlots } from '../timeSlots';
 import type { CourseInfo, HardConstraints, ParsedDataset, ScheduleUnit, Session, SortCriterionKey } from '../types';
 
 const ds = JSON.parse(fs.readFileSync(path.resolve('public/data/hust-20242.json'), 'utf8')) as ParsedDataset;
@@ -35,13 +36,17 @@ function unitAllowed(u: ScheduleUnit, c: HardConstraints, excluded: Set<string>,
   if (pinned) return u.primaryClassId === pinned || u.classIds.includes(pinned);
   if (u.classIds.some((id) => excluded.has(id)) || excluded.has(u.primaryClassId)) return false;
   if (c.programs.length > 0 && !c.programs.includes(u.program)) return false;
-  for (const s of u.sessions) {
-    if (s.startMin < c.minStartMin || s.endMin > c.maxEndMin) return false;
-    for (const key of c.halfDayOff) {
-      const [d, half] = key.split('-');
-      if (Number(d) !== s.day) continue;
-      if (half === 'am' && s.startMin < 720) return false;
-      if (half === 'pm' && s.endMin > 720) return false;
+  const exceptSet = new Set(c.exceptClassIds || []);
+  const isExempt = exceptSet.has(u.primaryClassId) || u.classIds.some((id) => exceptSet.has(id));
+  if (!isExempt) {
+    for (const s of u.sessions) {
+      if (s.startMin < c.minStartMin || s.endMin > c.maxEndMin) return false;
+      for (const k of sessionSlots(s)) {
+        if (c.timeMatrix?.[`${s.day}-${k}`] === 'block') return false;
+      }
+      for (const r of c.blockedTimeRanges || []) {
+        if (r.day === s.day && s.startMin < r.endMin && s.endMin > r.startMin) return false;
+      }
     }
   }
   return true;
@@ -115,10 +120,16 @@ const BASE: HardConstraints = {
   onlyOpenSlots: false,
   allowAltWeeks: true,
   requireLunchBreak: false,
+  minDays: 1,
   maxDays: 6,
+  noOrphanDay: false,
+  orphanMaxPeriods: 3,
   maxPeriodsPerDay: 12,
   minStartMin: 0,
   maxEndMin: 1440,
+  timeMatrix: {},
+  blockedTimeRanges: [],
+  exceptClassIds: [],
   halfDayOff: [],
   detailBusy: [],
   useDetailBusy: false,
@@ -144,7 +155,7 @@ function randomScenario() {
 
     const constraints: HardConstraints = {
       ...BASE,
-      halfDayOff: HALF_DAYS.filter(() => rnd() < 0.12),
+      timeMatrix: halfDayOffToMatrix(HALF_DAYS.filter(() => rnd() < 0.12)),
       maxDays: pick([4, 5, 6, 6]),
       requireLunchBreak: rnd() < 0.3,
       allowAltWeeks: rnd() < 0.8,
@@ -176,7 +187,10 @@ function bruteForce(sc: ReturnType<typeof randomScenario>) {
   const walk = (d: number) => {
     if (d === lists.length) {
       if (!scheduleValid(pickNow, sc.constraints)) return;
-      const { breakdown } = evaluateSchedule(pickNow, []);
+      const { breakdown } = evaluateSchedule(pickNow, [], {
+        timeMatrix: sc.constraints.timeMatrix,
+        orphanMaxPeriods: sc.constraints.orphanMaxPeriods,
+      });
       const score = computeWeightedScore(breakdown, sc.weights);
       const key = layoutKey(pickNow);
       best.set(key, Math.max(best.get(key) ?? -1, score));

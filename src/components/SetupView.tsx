@@ -2,21 +2,14 @@ import { useEffect, useMemo, useRef, useState } from 'react';
 import { AlertTriangle, ArrowRight, BookOpen, CheckCircle2, ChevronDown, Loader2, Search, X } from 'lucide-react';
 import { useSchedulerStore } from '../store/useSchedulerStore';
 import { normalizeVi, formatMinutes } from '../core/parser/weekTimeParser';
-import { courseColor, formatCount, freeDaysLabel, scoreTone, WEEK_DAYS } from './uiHelpers';
+import { courseColor, formatCount, freeDaysLabel, scoreTone } from './uiHelpers';
 import { SearchCoverage, SearchLimitSelect, SearchProgress } from './SearchStatus';
 import { AdjustmentsBar } from './AdjustmentsBar';
+import { TimeMatrixGrid } from './TimeMatrixGrid';
 
 interface SetupViewProps {
   onOpenCourseDetail: (code: string) => void;
 }
-
-const SLOTS = [
-  { id: 1, label: 'Kíp 1 · 06:45' },
-  { id: 2, label: 'Kíp 2 · 09:20' },
-  { id: 3, label: 'Kíp 3 · 12:30' },
-  { id: 4, label: 'Kíp 4 · 15:05' },
-  { id: 5, label: 'Tối · 17:45' },
-];
 
 const MAX_CREDITS = 24;
 
@@ -47,9 +40,6 @@ export function SetupView({ onOpenCourseDetail }: SetupViewProps) {
   const removeCourse = useSchedulerStore((s) => s.removeCourse);
   const loadDemoCourses = useSchedulerStore((s) => s.loadDemoCourses);
   const toggleProgram = useSchedulerStore((s) => s.toggleProgram);
-  const toggleHalfDay = useSchedulerStore((s) => s.toggleHalfDay);
-  const clearHalfDays = useSchedulerStore((s) => s.clearHalfDays);
-  const setDetailBusy = useSchedulerStore((s) => s.setDetailBusy);
   const updateConstraints = useSchedulerStore((s) => s.updateConstraints);
   const applyConflictFix = useSchedulerStore((s) => s.applyConflictFix);
   const setCurrentIdx = useSchedulerStore((s) => s.setCurrentIdx);
@@ -66,11 +56,6 @@ export function SetupView({ onOpenCourseDetail }: SetupViewProps) {
   const [excludeDraft, setExcludeDraft] = useState(constraints.excludeTerms.join(', '));
 
   const searchRef = useRef<HTMLInputElement>(null);
-  const dragRef = useRef<{ active: boolean; add: boolean; keys: Set<string> }>({
-    active: false,
-    add: true,
-    keys: new Set(),
-  });
 
   // Press "/" anywhere to jump to the course search box.
   useEffect(() => {
@@ -84,14 +69,6 @@ export function SetupView({ onOpenCourseDetail }: SetupViewProps) {
     return () => window.removeEventListener('keydown', onKey);
   }, []);
 
-  useEffect(() => {
-    const onUp = () => {
-      dragRef.current.active = false;
-    };
-    window.addEventListener('pointerup', onUp);
-    return () => window.removeEventListener('pointerup', onUp);
-  }, []);
-
   const searchResults = useMemo(() => {
     if (!dataset) return [];
     const norm = normalizeVi(query);
@@ -101,11 +78,8 @@ export function SetupView({ onOpenCourseDetail }: SetupViewProps) {
 
   const totalCredits = selectedCourses.reduce((sum, code) => sum + (dataset?.courses[code]?.credits || 0), 0);
   const programs = dataset?.programs?.length ? dataset.programs : ['CT CHUẨN', 'ELITECH', 'SIE'];
-  const offCount = constraints.useDetailBusy ? constraints.detailBusy.length : constraints.halfDayOff.length;
 
   const activeAdvancedCount =
-    (constraints.useDetailBusy && constraints.detailBusy.length > 0 ? 1 : 0) +
-    (constraints.maxDays < 6 ? 1 : 0) +
     (constraints.maxPeriodsPerDay < 12 ? 1 : 0) +
     (constraints.minStartMin > 0 || constraints.maxEndMin < 1440 ? 1 : 0) +
     (constraints.wave !== 'ALL' ? 1 : 0) +
@@ -154,14 +128,6 @@ export function SetupView({ onOpenCourseDetail }: SetupViewProps) {
       .map((s) => s.trim())
       .filter(Boolean);
     updateConstraints({ excludeTerms: terms });
-  };
-
-  const paintDetail = (key: string, add: boolean) => {
-    const next = new Set(dragRef.current.keys);
-    if (add) next.add(key);
-    else next.delete(key);
-    dragRef.current.keys = next;
-    setDetailBusy(Array.from(next));
   };
 
   const best = results[0];
@@ -529,61 +495,70 @@ export function SetupView({ onOpenCourseDetail }: SetupViewProps) {
               </div>
             </div>
 
-            {/* Half-day off grid */}
-            <div>
-              <div className="flex items-baseline justify-between gap-2">
-                <span className="text-sm font-semibold">Buổi muốn nghỉ</span>
-                {offCount > 0 ? (
-                  <button type="button" onClick={clearHalfDays} className="text-[13px] text-[var(--link)] hover:underline cursor-pointer">
-                    Bỏ chọn {offCount} buổi
-                  </button>
-                ) : (
-                  <span className="text-[13px] text-[var(--muted-foreground)]">Chưa chọn</span>
-                )}
+            {/* Time matrix grid */}
+            <TimeMatrixGrid />
+
+            {/* Study days range + orphan day toggle */}
+            <div className="flex flex-col gap-3.5 border-t border-[var(--border)] pt-5">
+              <div className="flex flex-wrap items-center justify-between gap-2 text-sm">
+                <span className="font-semibold">Số ngày đi học</span>
+                <div className="flex items-center gap-2">
+                  <span className="text-[var(--muted-foreground)]">từ</span>
+                  <select
+                    aria-label="Số ngày đi học tối thiểu"
+                    value={constraints.minDays}
+                    onChange={(e) => {
+                      const nextMin = Number(e.target.value);
+                      updateConstraints({ minDays: nextMin, maxDays: Math.max(nextMin, constraints.maxDays) }, true);
+                    }}
+                    className="field w-16 h-9 px-2 text-center tabular-nums"
+                  >
+                    {[1, 2, 3, 4, 5, 6].map((n) => (
+                      <option key={n} value={n}>{n}</option>
+                    ))}
+                  </select>
+                  <span className="text-[var(--muted-foreground)]">đến</span>
+                  <select
+                    aria-label="Số ngày đi học tối đa"
+                    value={constraints.maxDays}
+                    onChange={(e) => {
+                      const nextMax = Number(e.target.value);
+                      updateConstraints({ minDays: Math.min(constraints.minDays, nextMax), maxDays: nextMax }, true);
+                    }}
+                    className="field w-16 h-9 px-2 text-center tabular-nums"
+                  >
+                    {[1, 2, 3, 4, 5, 6].map((n) => (
+                      <option key={n} value={n}>{n}</option>
+                    ))}
+                  </select>
+                  <span className="text-[var(--muted-foreground)]">ngày/tuần</span>
+                </div>
               </div>
-              <p className="mt-1 mb-3 text-[13px] text-[var(--muted-foreground)]">
-                {constraints.useDetailBusy
-                  ? 'Đang chặn chi tiết theo từng kíp (xem Tùy chọn nâng cao). Bấm một ô bên dưới để quay về chọn theo buổi.'
-                  : (
-                    <>
-                      Bấm vào buổi bạn <b className="text-[var(--foreground)]">không</b> muốn đi học.
-                    </>
-                  )}
-              </p>
-              <div className="grid grid-cols-[48px_repeat(6,minmax(0,1fr))] gap-1.5 items-center">
-                <span />
-                {WEEK_DAYS.map((d) => (
-                  <span key={d} className="text-center text-xs font-semibold text-[var(--muted-foreground)]">
-                    T{d}
-                  </span>
-                ))}
-                {(['am', 'pm'] as const).map((half) => (
-                  <div key={half} className="contents">
-                    <span className="text-[13px] text-[var(--muted-foreground)]">{half === 'am' ? 'Sáng' : 'Chiều'}</span>
-                    {WEEK_DAYS.map((day) => {
-                      const k = `${day}-${half}`;
-                      const off = !constraints.useDetailBusy && constraints.halfDayOff.includes(k);
-                      const label = `${half === 'am' ? 'Sáng' : 'Chiều'} thứ ${day}`;
-                      return (
-                        <button
-                          key={k}
-                          type="button"
-                          aria-pressed={off}
-                          aria-label={`${label}: ${off ? 'nghỉ' : 'đi học'}`}
-                          title={off ? `${label}: nghỉ (bấm để bỏ)` : `${label}: bấm để đánh dấu nghỉ`}
-                          onClick={() => toggleHalfDay(k)}
-                          className={`h-11 rounded-[10px] text-xs cursor-pointer transition ${
-                            off
-                              ? 'off-cell border border-dashed border-[var(--muted-foreground)] text-[var(--foreground)] font-bold'
-                              : 'border border-[var(--border-strong)] bg-[var(--background)] text-[var(--muted-foreground)] font-medium hover:border-[var(--primary)] hover:text-[var(--primary)]'
-                          }`}
-                        >
-                          {off ? 'Nghỉ' : 'Học'}
-                        </button>
-                      );
-                    })}
-                  </div>
-                ))}
+
+              <div className="space-y-2">
+                <label className="flex items-center justify-between gap-3 cursor-pointer text-sm">
+                  <span>Không để ngày chỉ lên trường học 1 buổi lẻ</span>
+                  <input
+                    type="checkbox"
+                    checked={constraints.noOrphanDay}
+                    onChange={(e) => updateConstraints({ noOrphanDay: e.target.checked }, true)}
+                    className="w-[18px] h-[18px] accent-[var(--primary)] cursor-pointer shrink-0"
+                  />
+                </label>
+                <div className="flex items-center gap-2 text-xs text-[var(--muted-foreground)] pl-0.5">
+                  <span>Ngày lẻ = ngày học ≤</span>
+                  <select
+                    aria-label="Số tiết tối đa của ngày lẻ"
+                    value={constraints.orphanMaxPeriods}
+                    onChange={(e) => updateConstraints({ orphanMaxPeriods: Number(e.target.value) }, true)}
+                    className="field w-14 h-7 px-1.5 text-center text-xs tabular-nums"
+                  >
+                    {[2, 3, 4].map((n) => (
+                      <option key={n} value={n}>{n}</option>
+                    ))}
+                  </select>
+                  <span>tiết (chỉ tính ca học thường xuyên).</span>
+                </div>
               </div>
             </div>
 
@@ -659,7 +634,7 @@ export function SetupView({ onOpenCourseDetail }: SetupViewProps) {
                     {activeAdvancedCount > 0 && <span className="chip chip-primary">{activeAdvancedCount} đang bật</span>}
                   </span>
                   <span className="block text-[13px] text-[var(--muted-foreground)]">
-                    Giờ đến trường, số ngày tối đa, chặn từng kíp, tránh tòa nhà…
+                    Giờ đến/về, số tiết/ngày, nghỉ trưa, đợt, năm nhất, tránh tòa nhà…
                   </span>
                 </span>
                 <ChevronDown size={18} className={`text-[var(--muted-foreground)] transition-transform ${advancedOpen ? 'rotate-180' : ''}`} />
@@ -667,97 +642,20 @@ export function SetupView({ onOpenCourseDetail }: SetupViewProps) {
 
               {advancedOpen && (
                 <div className="mt-5 flex flex-col gap-5 text-sm">
-                  {/* Detailed shift grid */}
-                  <div>
-                    <div className="flex items-center justify-between mb-1">
-                      <span className="font-semibold">Chặn từng kíp</span>
-                      {constraints.useDetailBusy && (
-                        <button
-                          type="button"
-                          onClick={() => updateConstraints({ useDetailBusy: false })}
-                          className="text-[13px] text-[var(--link)] hover:underline cursor-pointer"
-                        >
-                          Về chọn theo buổi
-                        </button>
-                      )}
-                    </div>
-                    <p className="mt-0 mb-2 text-[13px] text-[var(--muted-foreground)]">Bấm hoặc kéo để chặn nhiều kíp liền nhau.</p>
-                    <div className="overflow-x-auto">
-                      <div className="grid grid-cols-[92px_repeat(6,minmax(0,1fr))] gap-1 text-center min-w-[300px]">
-                        <span />
-                        {WEEK_DAYS.map((d) => (
-                          <span key={d} className="text-xs font-semibold text-[var(--muted-foreground)]">
-                            T{d}
-                          </span>
-                        ))}
-                        {SLOTS.map((slot) => (
-                          <div key={slot.id} className="contents">
-                            <span className="text-left text-xs text-[var(--muted-foreground)] whitespace-nowrap self-center">{slot.label}</span>
-                            {WEEK_DAYS.map((day) => {
-                              const k = `${day}-${slot.id}`;
-                              const active = constraints.useDetailBusy && constraints.detailBusy.includes(k);
-                              return (
-                                <button
-                                  key={k}
-                                  type="button"
-                                  aria-pressed={active}
-                                  aria-label={`${slot.label}, thứ ${day}: ${active ? 'đã chặn' : 'trống'}`}
-                                  onPointerDown={(e) => {
-                                    e.preventDefault();
-                                    const current = new Set(constraints.useDetailBusy ? constraints.detailBusy : []);
-                                    const add = !current.has(k);
-                                    dragRef.current = { active: true, add, keys: current };
-                                    paintDetail(k, add);
-                                  }}
-                                  onPointerEnter={() => {
-                                    if (dragRef.current.active) paintDetail(k, dragRef.current.add);
-                                  }}
-                                  className={`busy-cell h-8 rounded-md text-xs cursor-pointer ${
-                                    active
-                                      ? 'off-cell border border-dashed border-[var(--muted-foreground)] font-bold'
-                                      : 'border border-[var(--border-strong)] bg-[var(--background)] hover:border-[var(--primary)]'
-                                  }`}
-                                >
-                                  {active ? '×' : ''}
-                                </button>
-                              );
-                            })}
-                          </div>
-                        ))}
-                      </div>
-                    </div>
-                  </div>
-
-                  <div className="grid grid-cols-2 gap-4 border-t border-[var(--border)] pt-4">
-                    <label className="flex flex-col gap-1.5">
-                      <span className="flex justify-between">
-                        <span className="text-[var(--muted-foreground)]">Số ngày đi học tối đa</span>
-                        <b className="tabular-nums">{constraints.maxDays}</b>
-                      </span>
-                      <input
-                        type="range"
-                        min={2}
-                        max={6}
-                        value={constraints.maxDays}
-                        onChange={(e) => updateConstraints({ maxDays: Number(e.target.value) })}
-                        className="w-full accent-[var(--primary)]"
-                      />
-                    </label>
-                    <label className="flex flex-col gap-1.5">
-                      <span className="flex justify-between">
-                        <span className="text-[var(--muted-foreground)]">Số tiết tối đa/ngày</span>
-                        <b className="tabular-nums">{constraints.maxPeriodsPerDay}</b>
-                      </span>
-                      <input
-                        type="range"
-                        min={4}
-                        max={12}
-                        value={constraints.maxPeriodsPerDay}
-                        onChange={(e) => updateConstraints({ maxPeriodsPerDay: Number(e.target.value) })}
-                        className="w-full accent-[var(--primary)]"
-                      />
-                    </label>
-                  </div>
+                  <label className="flex flex-col gap-1.5">
+                    <span className="flex justify-between">
+                      <span className="text-[var(--muted-foreground)]">Số tiết tối đa/ngày</span>
+                      <b className="tabular-nums">{constraints.maxPeriodsPerDay}</b>
+                    </span>
+                    <input
+                      type="range"
+                      min={4}
+                      max={12}
+                      value={constraints.maxPeriodsPerDay}
+                      onChange={(e) => updateConstraints({ maxPeriodsPerDay: Number(e.target.value) })}
+                      className="w-full accent-[var(--primary)]"
+                    />
+                  </label>
 
                   <div className="grid grid-cols-2 gap-4">
                     <label className="flex flex-col gap-1.5">
@@ -780,8 +678,16 @@ export function SetupView({ onOpenCourseDetail }: SetupViewProps) {
                         className="field"
                       >
                         <option value={900}>{formatMinutes(900)}</option>
+                        <option value={1049}>Trước 17:30 (bỏ ca 17:30)</option>
                         <option value={1050}>{formatMinutes(1050)}</option>
                         <option value={1440}>Giờ nào cũng được</option>
+                        {![900, 1049, 1050, 1440].includes(constraints.maxEndMin) && (
+                          <option value={constraints.maxEndMin}>
+                            {constraints.maxEndMin % 60 === 59
+                              ? `Trước ${formatMinutes(constraints.maxEndMin + 1)}`
+                              : formatMinutes(constraints.maxEndMin)}
+                          </option>
+                        )}
                       </select>
                     </label>
                   </div>

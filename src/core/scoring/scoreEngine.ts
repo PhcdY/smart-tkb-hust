@@ -1,4 +1,5 @@
 import type {
+  HardConstraints,
   RankedSchedule,
   ScheduleMetrics,
   ScheduleUnit,
@@ -8,20 +9,165 @@ import type {
   SortMode,
   SortPreset,
   SortWeights,
+  TimeMatrix,
 } from '../types';
 import { formatMinutes } from '../parser/weekTimeParser';
+import {
+  analyzeMatrixSoftModes,
+  classifyOrphanAndRareDaysFromCompact,
+  compactSession,
+  computeMaxConsecutivePeriodsFromCompact,
+  hasSoftMatrixCells,
+  peakPeriodsOfCompact,
+  sessionMatrixValue,
+  sessionPeriodsCount,
+  SLOT_RANGES,
+  type CompactSession,
+} from '../timeSlots';
 
-export const SORT_CRITERIA: Array<{ key: SortCriterionKey; label: string; desc: string }> = [
-  { key: 'fewDays', label: 'Ít ngày lên trường', desc: 'Dồn lịch gọn vào 2–3 ngày' },
-  { key: 'sleepIn', label: 'Ngủ nướng (Né kíp 1)', desc: 'Giảm buổi học lúc 06:45' },
-  { key: 'finishEarly', label: 'Về sớm (Ưu tiên sáng)', desc: 'Hạn chế ca chiều muộn' },
-  { key: 'preferAfternoon', label: 'Học chiều nhiều hơn', desc: 'Giữ buổi sáng trống' },
-  { key: 'minGaps', label: 'Ít tiết trống giữa buổi', desc: 'Không chờ lâu giữa 2 ca' },
-  { key: 'lunchBreak', label: 'Đủ giờ nghỉ trưa', desc: 'Tránh kẹp sát 11:45–12:30' },
-  { key: 'balancedDays', label: 'Phân bổ đều các ngày', desc: 'Tránh ngày quá tải' },
-  { key: 'friendMatch', label: 'Trùng lớp bạn bè', desc: 'Tối đa lớp học chung' },
-  { key: 'minBuildingSwitch', label: 'Ít đổi tòa liền kề', desc: 'So prefix phòng học' },
-  { key: 'easyRegister', label: 'Còn nhiều slot trống', desc: 'Ưu tiên lớp dễ đăng ký' },
+export { SLOT_RANGES };
+
+export type WeightLevel = 0 | 30 | 65 | 100;
+export const WEIGHT_LEVELS: ReadonlyArray<{ value: WeightLevel; label: string }> = [
+  { value: 0, label: 'Kệ' },
+  { value: 30, label: 'Hơi' },
+  { value: 65, label: 'Quan trọng' },
+  { value: 100, label: 'Rất quan trọng' },
+];
+
+export function levelOf(weight: number): WeightLevel {
+  const w = Number(weight || 0);
+  if (w < 15) return 0;
+  if (w < 48) return 30;
+  if (w < 83) return 65;
+  return 100;
+}
+
+export type SortGroup = 'time' | 'health' | 'other';
+export interface SortCriterionDef {
+  key: SortCriterionKey;
+  group: SortGroup;
+  label: string;
+  desc: string;
+  measure: (m: ScheduleMetrics, c?: HardConstraints) => string;
+}
+
+const fmtDays = (days: number[]) => days.map((d) => (d === 8 ? 'CN' : `T${d}`)).join(', ');
+const fmtHours = (mins: number) => {
+  const h = mins / 60;
+  const rounded = h % 1 === 0 ? String(h) : h.toFixed(1).replace('.', ',');
+  return `${rounded} giờ`;
+};
+const fmtFreeDays = (activeDays: number[]) => {
+  const free = [2, 3, 4, 5, 6, 7].filter((d) => !activeDays.includes(d));
+  return free.length > 0 ? `nghỉ ${fmtDays(free)}` : 'đi đủ T2–T7';
+};
+
+export const SORT_CRITERIA: SortCriterionDef[] = [
+  // Giờ giấc
+  {
+    key: 'sleepIn',
+    group: 'time',
+    label: 'Né kíp 1 (06:45)',
+    desc: 'Ít buổi phải dậy sớm',
+    measure: (m) => (m.kip1Count > 0 ? `${m.kip1Count} buổi kíp 1` : 'Không có'),
+  },
+  {
+    key: 'finishEarly',
+    group: 'time',
+    label: 'Về sớm',
+    desc: 'Học xong sớm trong ngày',
+    measure: (m) => (m.latestEndMin > 0 ? `Muộn nhất ${formatMinutes(m.latestEndMin)}` : 'Chưa có lịch'),
+  },
+  {
+    key: 'preferAfternoon',
+    group: 'time',
+    label: 'Học chiều',
+    desc: 'Để trống buổi sáng',
+    measure: (m) => (m.totalSessions > 0 ? `${m.afternoonCount}/${m.totalSessions} ca buổi chiều` : 'Chưa có lịch'),
+  },
+  {
+    key: 'timeMatrix',
+    group: 'time',
+    label: 'Khớp lịch rảnh',
+    desc: 'Theo ô Né/Thích bạn tô ở Bước 1',
+    measure: (m, c) => {
+      if (c && !hasSoftMatrixCells(c.timeMatrix)) return 'Chưa tô ô Né/Thích';
+      if (m.matrixHits.avoid === 0 && m.matrixHits.prefer === 0) return 'Không chạm ô Né/Thích';
+      const parts: string[] = [];
+      if (m.matrixHits.avoid > 0) parts.push(`${m.matrixHits.avoid} ca ô né`);
+      if (m.matrixHits.prefer > 0) parts.push(`${m.matrixHits.prefer} ca ô thích`);
+      return parts.join(' · ');
+    },
+  },
+  // Sức khỏe & đi lại
+  {
+    key: 'fewDays',
+    group: 'health',
+    label: 'Ít ngày lên trường',
+    desc: 'Dồn lịch vào ít ngày',
+    measure: (m) => `${m.days} ngày (${fmtFreeDays(m.activeDays)})`,
+  },
+  {
+    key: 'noOrphanDays',
+    group: 'health',
+    label: 'Không có ngày học lẻ',
+    desc: 'Không lên trường chỉ để học 1 buổi',
+    measure: (m) => (m.orphanDays.length > 0 ? `${m.orphanDays.length} ngày lẻ (${fmtDays(m.orphanDays)})` : 'Không có'),
+  },
+  {
+    key: 'minGaps',
+    group: 'health',
+    label: 'Ít giờ chờ giữa ca',
+    desc: 'Không phải ngồi chờ lâu',
+    measure: (m) => (m.totalGapMin > 0 ? `Chờ tổng ${fmtHours(m.totalGapMin)}/tuần` : 'Không chờ'),
+  },
+  {
+    key: 'lunchBreak',
+    group: 'health',
+    label: 'Đủ nghỉ trưa',
+    desc: 'Có ít nhất 40 phút ăn trưa',
+    measure: (m) => (m.hasLunchIssue ? 'Có ngày sát giờ trưa' : 'Đủ'),
+  },
+  {
+    key: 'balancedDays',
+    group: 'health',
+    label: 'Chia đều các ngày',
+    desc: 'Không có ngày quá nặng',
+    measure: (m) => {
+      const maxP = Math.max(0, ...m.activeDays.map((d) => m.dailyPeriods[d] || 0));
+      return `Ngày nặng nhất ${maxP} tiết`;
+    },
+  },
+  {
+    key: 'noMarathon',
+    group: 'health',
+    label: 'Không học dồn',
+    desc: 'Không học liền quá 6 tiết',
+    measure: (m) => `Liền nhất ${m.maxConsecutivePeriods} tiết`,
+  },
+  // Khác
+  {
+    key: 'friendMatch',
+    group: 'other',
+    label: 'Học cùng bạn',
+    desc: 'Trùng lớp với mã bạn nhập',
+    measure: (m) => (m.friendTotal > 0 ? `Trùng ${m.friendMatches}/${m.friendTotal} lớp` : 'Chưa nhập mã bạn'),
+  },
+  {
+    key: 'minBuildingSwitch',
+    group: 'other',
+    label: 'Ít chạy đổi tòa',
+    desc: 'Hai ca liền nhau cùng tòa',
+    measure: (m) => (m.buildingSwitches > 0 ? `${m.buildingSwitches} lần đổi tòa` : 'Không đổi tòa'),
+  },
+  {
+    key: 'easyRegister',
+    group: 'other',
+    label: 'Lớp dễ đăng ký',
+    desc: 'Lớp còn nhiều chỗ trống',
+    measure: (m) => `Trung bình còn ${m.openSlotAvgPct}% chỗ`,
+  },
 ];
 
 export const SORT_PRESETS: SortPreset[] = [
@@ -29,32 +175,38 @@ export const SORT_PRESETS: SortPreset[] = [
     id: 'balanced',
     label: 'Cân bằng',
     weights: {
-      fewDays: 75,
-      sleepIn: 70,
-      finishEarly: 55,
-      preferAfternoon: 15,
-      minGaps: 80,
-      lunchBreak: 90,
+      fewDays: 65,
+      sleepIn: 65,
+      finishEarly: 65,
+      preferAfternoon: 0,
+      minGaps: 65,
+      lunchBreak: 100,
       balancedDays: 65,
-      friendMatch: 75,
-      minBuildingSwitch: 70,
-      easyRegister: 45,
+      friendMatch: 65,
+      minBuildingSwitch: 65,
+      easyRegister: 30,
+      timeMatrix: 100,
+      noOrphanDays: 65,
+      noMarathon: 30,
     },
   },
   {
     id: 'sleepin',
     label: 'Ngủ nướng',
     weights: {
-      fewDays: 45,
+      fewDays: 30,
       sleepIn: 100,
-      finishEarly: 15,
+      finishEarly: 0,
       preferAfternoon: 65,
-      minGaps: 70,
-      lunchBreak: 80,
-      balancedDays: 55,
-      friendMatch: 60,
-      minBuildingSwitch: 60,
-      easyRegister: 35,
+      minGaps: 65,
+      lunchBreak: 65,
+      balancedDays: 65,
+      friendMatch: 65,
+      minBuildingSwitch: 65,
+      easyRegister: 30,
+      timeMatrix: 100,
+      noOrphanDays: 65,
+      noMarathon: 30,
     },
   },
   {
@@ -63,107 +215,140 @@ export const SORT_PRESETS: SortPreset[] = [
     weights: {
       fewDays: 100,
       sleepIn: 30,
-      finishEarly: 25,
-      preferAfternoon: 20,
-      minGaps: 90,
-      lunchBreak: 55,
-      balancedDays: 15,
-      friendMatch: 55,
-      minBuildingSwitch: 50,
-      easyRegister: 35,
+      finishEarly: 30,
+      preferAfternoon: 0,
+      minGaps: 100,
+      lunchBreak: 65,
+      balancedDays: 0,
+      friendMatch: 65,
+      minBuildingSwitch: 30,
+      easyRegister: 30,
+      timeMatrix: 100,
+      noOrphanDays: 100,
+      noMarathon: 30,
     },
   },
   {
     id: 'early',
     label: 'Về sớm',
     weights: {
-      fewDays: 50,
-      sleepIn: 20,
+      fewDays: 65,
+      sleepIn: 0,
       finishEarly: 100,
       preferAfternoon: 0,
-      minGaps: 80,
-      lunchBreak: 85,
+      minGaps: 65,
+      lunchBreak: 100,
       balancedDays: 65,
-      friendMatch: 55,
+      friendMatch: 65,
       minBuildingSwitch: 65,
-      easyRegister: 40,
+      easyRegister: 30,
+      timeMatrix: 100,
+      noOrphanDays: 65,
+      noMarathon: 30,
     },
   },
   {
     id: 'afternoon',
     label: 'Học chiều',
     weights: {
-      fewDays: 45,
-      sleepIn: 85,
+      fewDays: 30,
+      sleepIn: 100,
       finishEarly: 0,
       preferAfternoon: 100,
-      minGaps: 75,
-      lunchBreak: 80,
-      balancedDays: 55,
-      friendMatch: 55,
-      minBuildingSwitch: 60,
-      easyRegister: 40,
+      minGaps: 65,
+      lunchBreak: 65,
+      balancedDays: 65,
+      friendMatch: 65,
+      minBuildingSwitch: 65,
+      easyRegister: 30,
+      timeMatrix: 100,
+      noOrphanDays: 65,
+      noMarathon: 30,
     },
   },
   {
     id: 'gentle',
-    label: 'Nhẹ nhàng đều ngày',
+    label: 'Nhẹ nhàng',
     weights: {
-      fewDays: 20,
-      sleepIn: 75,
-      finishEarly: 70,
-      preferAfternoon: 25,
-      minGaps: 85,
+      fewDays: 0,
+      sleepIn: 65,
+      finishEarly: 65,
+      preferAfternoon: 30,
+      minGaps: 100,
       lunchBreak: 100,
       balancedDays: 100,
-      friendMatch: 60,
-      minBuildingSwitch: 85,
-      easyRegister: 50,
+      friendMatch: 65,
+      minBuildingSwitch: 100,
+      easyRegister: 30,
+      timeMatrix: 100,
+      noOrphanDays: 65,
+      noMarathon: 100,
     },
   },
   {
     id: 'friend',
-    label: 'Trùng bạn bè',
+    label: 'Học cùng bạn',
     weights: {
-      fewDays: 50,
-      sleepIn: 50,
-      finishEarly: 40,
-      preferAfternoon: 15,
+      fewDays: 65,
+      sleepIn: 65,
+      finishEarly: 30,
+      preferAfternoon: 0,
       minGaps: 65,
-      lunchBreak: 70,
-      balancedDays: 50,
+      lunchBreak: 65,
+      balancedDays: 65,
       friendMatch: 100,
-      minBuildingSwitch: 55,
-      easyRegister: 35,
+      minBuildingSwitch: 65,
+      easyRegister: 30,
+      timeMatrix: 100,
+      noOrphanDays: 65,
+      noMarathon: 30,
     },
   },
   {
     id: 'easyreg',
     label: 'Dễ đăng ký',
     weights: {
-      fewDays: 45,
-      sleepIn: 50,
-      finishEarly: 45,
-      preferAfternoon: 15,
+      fewDays: 30,
+      sleepIn: 65,
+      finishEarly: 30,
+      preferAfternoon: 0,
       minGaps: 65,
-      lunchBreak: 75,
-      balancedDays: 60,
-      friendMatch: 50,
-      minBuildingSwitch: 55,
+      lunchBreak: 65,
+      balancedDays: 65,
+      friendMatch: 65,
+      minBuildingSwitch: 65,
       easyRegister: 100,
+      timeMatrix: 100,
+      noOrphanDays: 65,
+      noMarathon: 30,
     },
   },
 ];
+
+export function fillMissingWeights(partial?: Partial<SortWeights>): SortWeights {
+  return {
+    fewDays: partial?.fewDays ?? 0,
+    sleepIn: partial?.sleepIn ?? 0,
+    finishEarly: partial?.finishEarly ?? 0,
+    preferAfternoon: partial?.preferAfternoon ?? 0,
+    minGaps: partial?.minGaps ?? 0,
+    lunchBreak: partial?.lunchBreak ?? 0,
+    balancedDays: partial?.balancedDays ?? 0,
+    friendMatch: partial?.friendMatch ?? 0,
+    minBuildingSwitch: partial?.minBuildingSwitch ?? 0,
+    easyRegister: partial?.easyRegister ?? 0,
+    timeMatrix: partial?.timeMatrix ?? 0,
+    noOrphanDays: partial?.noOrphanDays ?? 0,
+    noMarathon: partial?.noMarathon ?? 0,
+  };
+}
 
 function clampScore(v: number): number {
   return Math.max(0, Math.min(100, Math.round(v)));
 }
 
 export function sessionPeriods(s: Session): number {
-  if (s.startPeriod !== null && s.endPeriod !== null && s.endPeriod >= s.startPeriod) {
-    return s.endPeriod - s.startPeriod + 1;
-  }
-  return Math.max(1, Math.round((s.endMin - s.startMin) / 50));
+  return sessionPeriodsCount(s);
 }
 
 // Week masks repeat a lot, so parse each hex string once.
@@ -180,81 +365,6 @@ function parseMask(hex: string): bigint {
 function weeksOverlap(maskHexA: string, maskHexB: string): boolean {
   if (maskHexA === '0' || maskHexB === '0') return true;
   return (parseMask(maskHexA) & parseMask(maskHexB)) !== 0n;
-}
-
-interface SessionWeeks {
-  periods: number;
-  /** Week mask split into two 32-bit halves (weeks 0..31, 32..63). */
-  lo: number;
-  hi: number;
-  unknown: boolean;
-}
-
-const sessionWeeksCache = new WeakMap<Session, SessionWeeks>();
-function sessionWeeks(s: Session): SessionWeeks {
-  let v = sessionWeeksCache.get(s);
-  if (!v) {
-    const m = parseMask(s.weeksMask);
-    v = {
-      periods: sessionPeriods(s),
-      lo: Number(m & 0xffffffffn),
-      hi: Number((m >> 32n) & 0xffffffffn),
-      unknown: m === 0n,
-    };
-    sessionWeeksCache.set(s, v);
-  }
-  return v;
-}
-
-/**
- * Same result as computePeakDailyPeriods for one day's sessions, using plain numbers instead of BigInt
- * (this runs for every schedule the solver scores).
- */
-function peakPeriodsOfSessions(sessions: Session[]): number {
-  if (sessions.length === 0) return 0;
-  if (sessions.length === 1) return sessionWeeks(sessions[0]).periods;
-
-  let anyKnown = false;
-  let unionLo = 0;
-  let unionHi = 0;
-  let always = 0;
-  const known: SessionWeeks[] = [];
-  for (const s of sessions) {
-    const w = sessionWeeks(s);
-    if (w.unknown) {
-      always += w.periods;
-    } else {
-      anyKnown = true;
-      unionLo |= w.lo;
-      unionHi |= w.hi;
-      known.push(w);
-    }
-  }
-
-  if (!anyKnown) {
-    const seen = new Set<string>();
-    let sum = 0;
-    for (const s of sessions) {
-      const k = `${s.startMin}-${s.endMin}`;
-      if (seen.has(k)) continue;
-      seen.add(k);
-      sum += sessionWeeks(s).periods;
-    }
-    return sum;
-  }
-
-  let peak = always;
-  for (let week = 1; week <= 62; week++) {
-    const inUnion = week < 32 ? (unionLo >>> week) & 1 : (unionHi >>> (week - 32)) & 1;
-    if (!inUnion) continue;
-    let load = always;
-    for (let i = 0; i < known.length; i++) {
-      const w = known[i];
-      if ((week < 32 ? (w.lo >>> week) & 1 : (w.hi >>> (week - 32)) & 1) !== 0) load += w.periods;
-    }
-    if (load > peak) peak = load;
-  }
-  return peak;
 }
 
 export interface WeekPeriodSession {
@@ -321,6 +431,12 @@ export function computePeakDailyPeriods(sessions: WeekPeriodSession[]): number {
   return peak;
 }
 
+export interface EvaluateOptions {
+  lite?: boolean;
+  timeMatrix?: TimeMatrix;
+  orphanMaxPeriods?: number;
+}
+
 /**
  * Scores one schedule. With `lite`, metrics.allClassIds is left empty: the solver scores many schedules
  * that are thrown away and only fills it in for the ones it keeps.
@@ -328,10 +444,17 @@ export function computePeakDailyPeriods(sessions: WeekPeriodSession[]): number {
 export function evaluateSchedule(
   units: ScheduleUnit[],
   friendClassIds: string[],
-  lite = false
+  opts: boolean | EvaluateOptions = false
 ): { metrics: ScheduleMetrics; breakdown: ScoreBreakdown } {
+  const lite = typeof opts === 'boolean' ? opts : Boolean(opts.lite);
+  const timeMatrix = typeof opts === 'boolean' ? undefined : opts.timeMatrix;
+  const orphanMaxPeriods = typeof opts === 'boolean' ? 3 : (opts.orphanMaxPeriods ?? 3);
+  const { hasAvoid, hasPrefer } = analyzeMatrixSoftModes(timeMatrix);
+  const hasSoftMatrix = hasAvoid || hasPrefer;
+
   // Indexed by day number (2..8); a sparse array is much cheaper than a Map here.
   const byDay: Session[][] = [];
+  const compactByDay: CompactSession[][] = [];
   const dailyPeriods: Record<number, number> = { 2: 0, 3: 0, 4: 0, 5: 0, 6: 0, 7: 0 };
   const allClassIdsSet = lite ? null : new Set<string>();
   const seenCourseCredits: string[] = [];
@@ -344,6 +467,8 @@ export function evaluateSchedule(
   let latestEndMin = 0;
   let openPctSum = 0;
   let openPctCount = 0;
+  let matrixAvoid = 0;
+  let matrixPrefer = 0;
 
   for (const u of units) {
     if (allClassIdsSet) for (const cid of u.classIds) allClassIdsSet.add(cid);
@@ -364,7 +489,14 @@ export function evaluateSchedule(
       if (s.shift === 'afternoon' || s.shift === 'evening') afternoonCount++;
       if (s.endMin > latestEndMin) latestEndMin = s.endMin;
 
+      if (hasSoftMatrix) {
+        const mv = sessionMatrixValue(s, timeMatrix);
+        if (mv === -1) matrixAvoid++;
+        else if (mv === 1) matrixPrefer++;
+      }
+
       (byDay[s.day] ??= []).push(s);
+      (compactByDay[s.day] ??= []).push(compactSession(s));
     }
   }
 
@@ -373,8 +505,11 @@ export function evaluateSchedule(
   const days = activeDays.length;
 
   for (const day of activeDays) {
-    dailyPeriods[day] = peakPeriodsOfSessions(byDay[day]);
+    dailyPeriods[day] = peakPeriodsOfCompact(compactByDay[day]);
   }
+
+  const { orphanDays, rareDays } = classifyOrphanAndRareDaysFromCompact(compactByDay, orphanMaxPeriods);
+  const maxConsecutivePeriods = computeMaxConsecutivePeriodsFromCompact(compactByDay);
 
   let totalGapMin = 0;
   let tightLunchCount = 0;
@@ -436,6 +571,16 @@ export function evaluateSchedule(
   const minBuildingSwitch = clampScore(100 - buildingSwitches * 10 - tightSwitches * 18);
   const openSlotAvgPct = openPctCount ? Math.round(openPctSum / openPctCount) : 50;
   const easyRegister = clampScore(openSlotAvgPct);
+  let timeMatrixScore = 50;
+  if (hasAvoid && !hasPrefer) {
+    timeMatrixScore = clampScore(100 - matrixAvoid * 30);
+  } else if (!hasAvoid && hasPrefer) {
+    timeMatrixScore = clampScore(30 + matrixPrefer * 20);
+  } else if (hasAvoid && hasPrefer) {
+    timeMatrixScore = clampScore(70 - matrixAvoid * 25 + matrixPrefer * 15);
+  }
+  const noOrphanDays = clampScore(100 - 35 * orphanDays.length);
+  const noMarathon = clampScore(100 - 15 * Math.max(0, maxConsecutivePeriods - 6));
 
   const metrics: ScheduleMetrics = {
     days,
@@ -451,6 +596,12 @@ export function evaluateSchedule(
     dailyPeriods,
     totalCredits,
     allClassIds: allClassIdsSet ? Array.from(allClassIdsSet) : [],
+    orphanDays,
+    rareDays,
+    maxConsecutivePeriods,
+    matrixHits: { avoid: matrixAvoid, prefer: matrixPrefer },
+    totalSessions,
+    afternoonCount,
   };
 
   const breakdown: ScoreBreakdown = {
@@ -464,6 +615,9 @@ export function evaluateSchedule(
     friendMatch,
     minBuildingSwitch,
     easyRegister,
+    timeMatrix: timeMatrixScore,
+    noOrphanDays,
+    noMarathon,
   };
 
   return { metrics, breakdown };
@@ -555,6 +709,18 @@ export function analyzeSchedule(s: RankedSchedule): { pros: string[]; warnings: 
     pros.push('Không phải đổi tòa nhà giữa các ca liên tiếp trong ngày.');
   } else if (m.buildingSwitches >= 3) {
     warnings.push(`Có ${m.buildingSwitches} lần đổi tòa nhà giữa các ca cùng ngày.`);
+  }
+
+  if (m.orphanDays.length > 0) {
+    const names = m.orphanDays.map((d) => (d === 8 ? 'CN' : `Thứ ${d}`)).join(', ');
+    warnings.push(`Có ${m.orphanDays.length} ngày học lẻ (${names}).`);
+  }
+  if (m.rareDays.length > 0) {
+    const names = m.rareDays.map((d) => (d === 8 ? 'CN' : `Thứ ${d}`)).join(', ');
+    pros.push(`Ngày ${names} chỉ có buổi ngắn hạn (dưới 6 tuần trong kỳ), không tính là ngày lẻ.`);
+  }
+  if (m.maxConsecutivePeriods > 6) {
+    warnings.push(`Có buổi học liền ${m.maxConsecutivePeriods} tiết không nghỉ dài.`);
   }
 
   return { pros, warnings };

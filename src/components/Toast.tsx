@@ -15,6 +15,18 @@ export function Toast() {
         >
           <CheckCircle2 size={18} className="text-[#6ee7a8] shrink-0" />
           <span className="min-w-0 break-words">{toast.message}</span>
+          {toast.action && (
+            <button
+              type="button"
+              onClick={() => {
+                toast.action?.onClick();
+                dismissToast();
+              }}
+              className="shrink-0 h-8 px-3 rounded-lg font-semibold text-white bg-white/15 hover:bg-white/25 cursor-pointer"
+            >
+              {toast.action.label}
+            </button>
+          )}
           {toast.canUndo && (
             <button
               type="button"

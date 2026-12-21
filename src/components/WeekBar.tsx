@@ -41,7 +41,7 @@ export function WeekBar({ termWeeks, week, onWeek, playing, onPlaying, partialCo
 
   return (
     <div className="flex flex-wrap items-center gap-x-4 gap-y-2 px-4 py-2.5 border-b border-[var(--border)]">
-      <div className="flex items-center gap-1.5">
+      <div className="flex flex-wrap items-center gap-1.5">
         <span className="text-[13px] font-semibold mr-1">Xem theo tuần</span>
         <div className="segmented">
           <button type="button" aria-pressed={week === null} onClick={() => { onPlaying(false); onWeek(null); }}>
@@ -58,7 +58,7 @@ export function WeekBar({ termWeeks, week, onWeek, playing, onPlaying, partialCo
             onWeek(e.target.value === '' ? null : Number(e.target.value));
           }}
           aria-label="Chọn tuần"
-          className="field h-8 py-0 w-[118px] cursor-pointer tabular-nums"
+          className="field h-8 py-0 w-[132px] shrink-0 cursor-pointer tabular-nums"
         >
           <option value="">Chọn tuần…</option>
           {termWeeks.map((w) => (

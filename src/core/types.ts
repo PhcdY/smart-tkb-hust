@@ -90,6 +90,17 @@ export interface ColumnMapping {
   teachingType: string;
 }
 
+/** One cell in the availability matrix. 'block' = busy (hard). -1 = avoid if possible, 1 = prefer (soft). Missing = neutral (0). */
+export type MatrixCell = 'block' | -1 | 1;
+/** Key "day-slot": day 2..7, slot 1..5 (5 = evening). E.g. "3-1" = Tuesday K1. */
+export type TimeMatrix = Record<string, MatrixCell>;
+
+export interface BlockedTimeRange {
+  day: number;
+  startMin: number;
+  endMin: number;
+}
+
 export interface HardConstraints {
   programs: string[]; // empty = all programs
   wave: 'ALL' | 'AB' | 'A' | 'B';
@@ -97,12 +108,21 @@ export interface HardConstraints {
   onlyOpenSlots: boolean;
   allowAltWeeks: boolean;
   requireLunchBreak: boolean;
-  maxDays: number; // 2..6
+  minDays: number; // 1..6, default 1
+  maxDays: number; // 1..6
+  noOrphanDay: boolean; // default false
+  orphanMaxPeriods: number; // 2..4, default 3
   maxPeriodsPerDay: number; // 4..12
   minStartMin: number; // e.g. 405 = 06:45
   maxEndMin: number; // e.g. 1050 = 17:30, 1260 = 21:00
-  halfDayOff: string[]; // "2-am", "6-pm"
-  detailBusy: string[]; // "2-1", "4-3" (1=K1, 2=K2, 3=K3, 4=K4, 5=Evening)
+  timeMatrix: TimeMatrix; // single source of truth for busy/avoid/prefer
+  blockedTimeRanges: BlockedTimeRange[]; // exact minute blocks per day
+  exceptClassIds: string[]; // class IDs exempt from time-blocking rules
+  /** @deprecated Kept only for reading legacy persisted data during migration. */
+  halfDayOff: string[];
+  /** @deprecated Kept only for reading legacy persisted data during migration. */
+  detailBusy: string[];
+  /** @deprecated Kept only for reading legacy persisted data during migration. */
   useDetailBusy: boolean;
   excludeTerms: string[];
   friendClassIds: string[];
@@ -119,7 +139,10 @@ export type SortCriterionKey =
   | 'balancedDays'
   | 'friendMatch'
   | 'minBuildingSwitch'
-  | 'easyRegister';
+  | 'easyRegister'
+  | 'timeMatrix'
+  | 'noOrphanDays'
+  | 'noMarathon';
 
 export type SortWeights = Record<SortCriterionKey, number>;
 export type SortMode = 'presets' | 'priority' | 'weights';
@@ -146,6 +169,12 @@ export interface ScheduleMetrics {
   dailyPeriods: Record<number, number>;
   totalCredits: number;
   allClassIds: string[];
+  orphanDays: number[];
+  rareDays: number[];
+  maxConsecutivePeriods: number;
+  matrixHits: { avoid: number; prefer: number };
+  totalSessions: number;
+  afternoonCount: number;
 }
 
 export interface RankedSchedule {
@@ -164,8 +193,11 @@ export interface BookmarkedSchedule {
 }
 
 export type ConflictFix =
-  | { type: 'clearHalfDay'; key: string }
-  | { type: 'clearAllBusy' }
+  | { type: 'clearMatrixBlock'; key: string }
+  | { type: 'clearAllBlocks' }
+  | { type: 'clearBlockedRanges' }
+  | { type: 'relaxMinDays' }
+  | { type: 'relaxNoOrphanDay' }
   | { type: 'relaxFriendMode' }
   | { type: 'clearPin'; courseCode: string }
   | { type: 'relaxPrograms' }
