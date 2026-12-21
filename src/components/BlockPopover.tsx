@@ -15,7 +15,7 @@ interface BlockPopoverProps {
   color: string;
   style: React.CSSProperties;
   onClose: () => void;
-  onChangeClass: (courseCode: string) => void;
+  onChangeClass: (courseCode: string, isLab?: boolean) => void;
   /** The class turned out full / cannot be registered. */
   onClassFull: (unit: ScheduleUnit) => void;
 }
@@ -174,7 +174,7 @@ export function BlockPopover({ block, color, style, onClose, onChangeClass, onCl
           {isPinned ? <PinOff size={16} /> : <Pin size={16} />}
           {isPinned ? 'Bỏ ghim' : 'Ghim lớp'}
         </button>
-        <button type="button" onClick={() => run(() => onChangeClass(unit.courseCode))} className="btn btn-secondary h-10 px-2">
+        <button type="button" onClick={() => run(() => onChangeClass(unit.courseCode, unit.isLabTrack))} className="btn btn-secondary h-10 px-2">
           <Repeat size={16} />
           Đổi lớp khác
         </button>

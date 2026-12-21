@@ -108,6 +108,11 @@ export function migratePersistedState(persisted: unknown, fromVersion: number): 
   }
   s.weights = nextWeights;
 
+  // Auto-enable TN lab tracks once for existing users upgrading from v0..v4
+  if (fromVersion < 5) {
+    s.labAutoDefaultApplied = false;
+  }
+
   // Migrate customPresets
   if (Array.isArray(s.customPresets)) {
     s.customPresets = (s.customPresets as SortPreset[]).map((p) => ({
@@ -186,6 +191,7 @@ interface SchedulerState {
   pinnedClasses: Record<string, string>;
   excludedClasses: string[];
   includeLabCourses: string[];
+  labAutoDefaultApplied: boolean;
   constraints: HardConstraints;
   sortMode: SortMode;
   activePresetId: string | null;
@@ -382,6 +388,7 @@ export const useSchedulerStore = create<SchedulerState>()(
         pinnedClasses: {},
         excludedClasses: [],
         includeLabCourses: [],
+        labAutoDefaultApplied: true,
         constraints: { ...DEFAULT_CONSTRAINTS },
         sortMode: 'presets',
         activePresetId: 'balanced',
@@ -428,10 +435,24 @@ export const useSchedulerStore = create<SchedulerState>()(
             const ds = (await res.json()) as ParsedDataset;
             const currentSelected = get().selectedCourses.filter((code) => Boolean(ds.courses[code]));
             const nextSelected = currentSelected.length > 0 ? currentSelected : DEMO_COURSE_CODES.filter((c) => Boolean(ds.courses[c]));
+            const existingLabs = get().includeLabCourses.filter(
+              (c) => nextSelected.includes(c) && Boolean(ds.courses[c]?.hasLabTrack)
+            );
+            const autoApplied = get().labAutoDefaultApplied;
+            const nextLabs = autoApplied
+              ? existingLabs
+              : Array.from(
+                  new Set([
+                    ...existingLabs,
+                    ...nextSelected.filter((c) => Boolean(ds.courses[c]?.hasLabTrack)),
+                  ])
+                );
             set({
               dataset: ds,
               datasetLoading: false,
               selectedCourses: nextSelected,
+              includeLabCourses: nextLabs,
+              labAutoDefaultApplied: true,
             });
             scheduleSolve(10);
           } catch (err) {
@@ -450,7 +471,8 @@ export const useSchedulerStore = create<SchedulerState>()(
             selectedCourses: validSelected,
             pinnedClasses: {},
             excludedClasses: [],
-            includeLabCourses: [],
+            includeLabCourses: validSelected.filter((c) => Boolean(ds.courses[c]?.hasLabTrack)),
+            labAutoDefaultApplied: true,
             currentIdx: 0,
             constraints: { ...get().constraints, programs: [], wave: 'ALL' },
           });
@@ -508,7 +530,13 @@ export const useSchedulerStore = create<SchedulerState>()(
           if (!ds || !ds.courses[code]) return false;
           if (get().selectedCourses.includes(code)) return true;
           pushUndo();
-          set((s) => ({ selectedCourses: [...s.selectedCourses, code] }));
+          set((s) => ({
+            selectedCourses: [...s.selectedCourses, code],
+            includeLabCourses:
+              ds.courses[code]?.hasLabTrack && !s.includeLabCourses.includes(code)
+                ? [...s.includeLabCourses, code]
+                : s.includeLabCourses,
+          }));
           scheduleSolve();
           return true;
         },
@@ -531,7 +559,14 @@ export const useSchedulerStore = create<SchedulerState>()(
           }
           if (added.length > 0) {
             pushUndo();
-            set((s) => ({ selectedCourses: [...s.selectedCourses, ...added] }));
+            const addedLabs = added.filter((c) => Boolean(ds.courses[c]?.hasLabTrack));
+            set((s) => ({
+              selectedCourses: [...s.selectedCourses, ...added],
+              includeLabCourses:
+                addedLabs.length > 0
+                  ? Array.from(new Set([...s.includeLabCourses, ...addedLabs]))
+                  : s.includeLabCourses,
+            }));
             scheduleSolve();
           }
           return { added, missing };
@@ -559,6 +594,8 @@ export const useSchedulerStore = create<SchedulerState>()(
           const valid = DEMO_COURSE_CODES.filter((c) => Boolean(ds.courses[c]));
           set({
             selectedCourses: valid,
+            includeLabCourses: valid.filter((c) => Boolean(ds.courses[c]?.hasLabTrack)),
+            labAutoDefaultApplied: true,
             pinnedClasses: {},
             excludedClasses: [],
             currentIdx: 0,
@@ -570,10 +607,13 @@ export const useSchedulerStore = create<SchedulerState>()(
           pushUndo();
           set((s) => {
             const exists = s.includeLabCourses.includes(code);
+            const nextPinned = { ...s.pinnedClasses };
+            if (exists) delete nextPinned[`${code}:TN`];
             return {
               includeLabCourses: exists
                 ? s.includeLabCourses.filter((c) => c !== code)
                 : [...s.includeLabCourses, code],
+              pinnedClasses: nextPinned,
               currentIdx: 0,
             };
           });
@@ -582,11 +622,19 @@ export const useSchedulerStore = create<SchedulerState>()(
 
         pinClass: (courseCode, classId) => {
           pushUndo();
-          set((s) => ({
-            pinnedClasses: { ...s.pinnedClasses, [courseCode]: classId },
-            excludedClasses: s.excludedClasses.filter((id) => id !== classId),
-            currentIdx: 0,
-          }));
+          set((s) => {
+            const baseCode = courseCode.endsWith(':TN') ? courseCode.slice(0, -3) : null;
+            const shouldEnableLab =
+              baseCode !== null &&
+              Boolean(s.dataset?.courses[baseCode]?.hasLabTrack) &&
+              !s.includeLabCourses.includes(baseCode);
+            return {
+              pinnedClasses: { ...s.pinnedClasses, [courseCode]: classId },
+              excludedClasses: s.excludedClasses.filter((id) => id !== classId),
+              includeLabCourses: shouldEnableLab ? [...s.includeLabCourses, baseCode] : s.includeLabCourses,
+              currentIdx: 0,
+            };
+          });
           get().showToast(`Đã ghim cố định lớp ${classId}.`, true);
           scheduleSolve(10);
         },
@@ -1707,13 +1755,14 @@ export const useSchedulerStore = create<SchedulerState>()(
     },
     {
       name: 'smart-tkb-hust-v2',
-      version: 4,
+      version: 5,
       migrate: migratePersistedState,
       partialize: (s) => ({
         selectedCourses: s.selectedCourses,
         pinnedClasses: s.pinnedClasses,
         excludedClasses: s.excludedClasses,
         includeLabCourses: s.includeLabCourses,
+        labAutoDefaultApplied: s.labAutoDefaultApplied,
         constraints: s.constraints,
         sortMode: s.sortMode,
         activePresetId: s.activePresetId,

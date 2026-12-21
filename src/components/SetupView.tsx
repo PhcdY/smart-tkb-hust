@@ -39,6 +39,7 @@ export function SetupView({ onOpenCourseDetail }: SetupViewProps) {
   const addCoursesBulk = useSchedulerStore((s) => s.addCoursesBulk);
   const removeCourse = useSchedulerStore((s) => s.removeCourse);
   const loadDemoCourses = useSchedulerStore((s) => s.loadDemoCourses);
+  const toggleIncludeLab = useSchedulerStore((s) => s.toggleIncludeLab);
   const toggleProgram = useSchedulerStore((s) => s.toggleProgram);
   const updateConstraints = useSchedulerStore((s) => s.updateConstraints);
   const applyConflictFix = useSchedulerStore((s) => s.applyConflictFix);
@@ -228,7 +229,7 @@ export function SetupView({ onOpenCourseDetail }: SetupViewProps) {
                             <span className="truncate">{item.name}</span>
                           </span>
                           <span className="flex items-center gap-2 shrink-0 text-sm text-[var(--muted-foreground)] tabular-nums">
-                            {item.credits} TC · {item.mainCount} lớp
+                            {item.credits} TC · {item.mainCount} lớp{item.hasLabTrack ? ` + ${item.labCount} TN` : ''}
                             {alreadyAdded && <span className="chip chip-primary">Đã chọn</span>}
                           </span>
                         </button>
@@ -314,15 +315,29 @@ export function SetupView({ onOpenCourseDetail }: SetupViewProps) {
                   const remaining = courseCandidateCounts[code];
                   const available = typeof remaining === 'number' ? remaining : total;
                   const zeroLeft = typeof remaining === 'number' && remaining === 0;
+                  const labTotal = info?.labUnits.length ?? 0;
+                  const labIncluded = includeLabCourses.includes(code);
+                  const labRemaining = courseCandidateCounts[`${code}:TN`];
+                  const labPinnedId = pinnedClasses[`${code}:TN`];
+                  const labZeroLeft = labIncluded && typeof labRemaining === 'number' && labRemaining === 0;
                   const hiddenCount = info
                     ? info.mainUnits.filter((u) => excludedClasses.includes(u.primaryClassId)).length
                     : 0;
 
                   let status: { cls: string; text: string } | null = null;
-                  if (zeroLeft) status = { cls: 'chip-error', text: 'Không còn lớp hợp mong muốn' };
+                  if (zeroLeft && labZeroLeft) status = { cls: 'chip-error', text: 'Không còn lớp TN hợp mong muốn' };
+                  else if (zeroLeft) status = { cls: 'chip-error', text: 'Không còn lớp hợp mong muốn' };
                   else if (pinnedId) status = { cls: 'chip-primary', text: `Đã ghim lớp ${pinnedId}` };
                   else if (available <= 3) status = { cls: 'chip-warning', text: 'Ít lớp – dễ trùng lịch' };
                   else if (available >= 10) status = { cls: 'chip-success', text: 'Nhiều lựa chọn' };
+
+                  const labLabel = labIncluded
+                    ? labPinnedId
+                      ? `Kèm TN (ghim ${labPinnedId}) ✓`
+                      : typeof labRemaining === 'number' && labRemaining !== labTotal
+                        ? `Kèm TN (${labRemaining}/${labTotal} lớp) ✓`
+                        : `Kèm TN (${labTotal} lớp) ✓`
+                    : `+ Kèm TN (${labTotal} lớp)`;
 
                   return (
                     <li
@@ -345,7 +360,27 @@ export function SetupView({ onOpenCourseDetail }: SetupViewProps) {
                             )}
                             {!datasetLoading && status && <span className={`chip ${status.cls}`}>{status.text}</span>}
                             {hiddenCount > 0 && <span className="chip chip-neutral">Đã ẩn {hiddenCount} lớp</span>}
-                            {includeLabCourses.includes(code) && <span className="chip chip-neutral">Kèm thí nghiệm</span>}
+                            {!datasetLoading && info?.hasLabTrack && (
+                              <button
+                                type="button"
+                                onClick={() => toggleIncludeLab(code)}
+                                aria-pressed={labIncluded}
+                                title={
+                                  labIncluded
+                                    ? 'Đang tự động xếp kèm lớp thí nghiệm. Bấm để tắt (nếu đã học hoặc miễn TN).'
+                                    : 'Bấm để tự động xếp kèm lớp thí nghiệm cho môn này.'
+                                }
+                                className={`chip cursor-pointer transition ${
+                                  labIncluded
+                                    ? labZeroLeft
+                                      ? 'chip-error'
+                                      : 'chip-primary'
+                                    : 'chip-neutral border border-dashed border-[var(--border-strong)] hover:border-[var(--primary)] hover:text-[var(--primary)]'
+                                }`}
+                              >
+                                {labLabel}
+                              </button>
+                            )}
                           </div>
                         </div>
                       </div>

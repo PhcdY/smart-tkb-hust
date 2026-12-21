@@ -251,8 +251,11 @@ function computeCandidateCounts(
   for (const s of slots) {
     if (!s.isLab) {
       counts[s.courseCode] = s.units.length;
-    } else if (counts[s.courseCode] === undefined || s.units.length < counts[s.courseCode]) {
-      counts[s.courseCode] = s.units.length;
+    } else {
+      counts[`${s.courseCode}:TN`] = s.units.length;
+      if (counts[s.courseCode] === undefined || s.units.length < counts[s.courseCode]) {
+        counts[s.courseCode] = s.units.length;
+      }
     }
   }
   return counts;

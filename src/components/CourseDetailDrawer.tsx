@@ -1,4 +1,4 @@
-import { useState } from 'react';
+import { useEffect, useState } from 'react';
 import { Eye, EyeOff, Pin, PinOff } from 'lucide-react';
 import { useSchedulerStore } from '../store/useSchedulerStore';
 import { formatMinutes } from '../core/parser/weekTimeParser';
@@ -6,9 +6,10 @@ import { dayLong } from './uiHelpers';
 
 interface CourseDetailDrawerProps {
   courseCode: string;
+  initialTrack?: 'main' | 'lab';
 }
 
-export function CourseDetailDrawer({ courseCode }: CourseDetailDrawerProps) {
+export function CourseDetailDrawer({ courseCode, initialTrack }: CourseDetailDrawerProps) {
   const dataset = useSchedulerStore((s) => s.dataset);
   const pinnedClasses = useSchedulerStore((s) => s.pinnedClasses);
   const excludedClasses = useSchedulerStore((s) => s.excludedClasses);
@@ -22,8 +23,12 @@ export function CourseDetailDrawer({ courseCode }: CourseDetailDrawerProps) {
   const toggleIncludeLab = useSchedulerStore((s) => s.toggleIncludeLab);
 
   const [shiftFilter, setShiftFilter] = useState<'all' | 'morning' | 'afternoon'>('all');
-  const [track, setTrack] = useState<'main' | 'lab'>('main');
+  const [track, setTrack] = useState<'main' | 'lab'>(initialTrack || 'main');
   const [hideHidden, setHideHidden] = useState(false);
+
+  useEffect(() => {
+    setTrack(initialTrack || 'main');
+  }, [courseCode, initialTrack]);
 
   const info = dataset?.courses[courseCode];
   if (!info) return null;
@@ -56,7 +61,9 @@ export function CourseDetailDrawer({ courseCode }: CourseDetailDrawerProps) {
         <label className="p-3.5 rounded-xl border border-[var(--border)] bg-[var(--background)] flex items-center justify-between gap-3 cursor-pointer">
           <span>
             <span className="block font-medium">Xếp kèm lớp thí nghiệm</span>
-            <span className="block text-xs text-[var(--muted-foreground)]">Thêm lớp TN của môn này vào lịch</span>
+            <span className="block text-xs text-[var(--muted-foreground)]">
+              Tự động bật cho môn có lớp TN. Bỏ chọn nếu đã học hoặc miễn TN.
+            </span>
           </span>
           <input
             type="checkbox"

@@ -21,7 +21,7 @@ const UploadExcelModal = lazy(() =>
 );
 
 type DrawerState =
-  | { type: 'course'; code: string }
+  | { type: 'course'; code: string; initialTrack?: 'main' | 'lab' }
   | { type: 'insights' }
   | { type: 'sort'; tab: 'presets' | 'priority' | 'weights' }
   | { type: 'chat' }
@@ -111,7 +111,7 @@ export default function App() {
           onOpenInsights={() => setDrawer({ type: 'insights' })}
           onOpenSort={() => setDrawer({ type: 'sort', tab: 'presets' })}
           onOpenExportPng={() => setPngOpen(true)}
-          onOpenCourseDetail={(code) => setDrawer({ type: 'course', code })}
+          onOpenCourseDetail={(code, initialTrack) => setDrawer({ type: 'course', code, initialTrack })}
           onClassFull={(unit, schedule) => setDrawer({ type: 'replace', unit, schedule })}
           onFixIssue={handleFixIssue}
         />
@@ -131,7 +131,9 @@ export default function App() {
           ) : undefined
         }
       >
-        {drawer?.type === 'course' && <CourseDetailDrawer courseCode={drawer.code} />}
+        {drawer?.type === 'course' && (
+          <CourseDetailDrawer courseCode={drawer.code} initialTrack={drawer.initialTrack} />
+        )}
         {drawer?.type === 'insights' && (
           <InsightsDrawer
             onOpenTuneWeights={() => setDrawer({ type: 'sort', tab: 'presets' })}

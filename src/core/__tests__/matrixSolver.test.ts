@@ -410,3 +410,58 @@ describe('solver accuracy with TimeMatrix, minDays, noOrphanDay, blockedTimeRang
     expect(validScenarios).toBeGreaterThan(20);
   });
 });
+
+describe('TN lab track migration & solver integration', () => {
+  it('flags labAutoDefaultApplied=false when migrating from v0..v4', () => {
+    const migrated = migratePersistedState({ selectedCourses: ['IT3080', 'IT3090'], includeLabCourses: [] }, 4);
+    expect(migrated.labAutoDefaultApplied).toBe(false);
+  });
+
+  it('schedules main + TN lab units without double-counting credits for IT3080 and IT3090', () => {
+    const courses = [ds.courses['IT3080'], ds.courses['IT3090']];
+    const out = solveSchedules({
+      courseInfos: courses,
+      includeLabCourses: ['IT3080', 'IT3090'],
+      pinnedClasses: {},
+      excludedClasses: [],
+      constraints: {
+        programs: [],
+        wave: 'ALL',
+        hideFreshman: false,
+        onlyOpenSlots: false,
+        allowAltWeeks: true,
+        requireLunchBreak: false,
+        minDays: 1,
+        maxDays: 6,
+        noOrphanDay: false,
+        orphanMaxPeriods: 3,
+        maxPeriodsPerDay: 12,
+        minStartMin: 0,
+        maxEndMin: 1440,
+        timeMatrix: {},
+        blockedTimeRanges: [],
+        exceptClassIds: [],
+        halfDayOff: [],
+        detailBusy: [],
+        useDetailBusy: false,
+        excludeTerms: [],
+        friendClassIds: [],
+        friendMode: 'soft',
+      },
+      sortMode: 'weights',
+      weights: SORT_PRESETS[0].weights,
+      priority: ['fewDays', 'sleepIn', 'minGaps'],
+      topK: 10,
+    });
+
+    expect(out.results.length).toBeGreaterThan(0);
+    expect(out.courseCandidateCounts['IT3080:TN']).toBe(ds.courses['IT3080'].labUnits.length);
+    expect(out.courseCandidateCounts['IT3090:TN']).toBe(ds.courses['IT3090'].labUnits.length);
+    for (const r of out.results) {
+      expect(r.units.length).toBe(4);
+      expect(r.units.filter((u) => u.isLabTrack).length).toBe(2);
+      expect(r.metrics.allClassIds.length).toBe(4);
+      expect(r.metrics.totalCredits).toBe(6);
+    }
+  });
+});

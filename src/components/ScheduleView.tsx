@@ -43,7 +43,7 @@ interface ScheduleViewProps {
   onOpenInsights: () => void;
   onOpenSort: () => void;
   onOpenExportPng: () => void;
-  onOpenCourseDetail: (code: string) => void;
+  onOpenCourseDetail: (code: string, initialTrack?: 'main' | 'lab') => void;
   onClassFull: (unit: ScheduleUnit, schedule: RankedSchedule) => void;
   onFixIssue: (issue: Issue) => void;
 }
@@ -709,6 +709,11 @@ export function ScheduleView({
                               {unit.courseCode}
                               {!showName && !narrow ? <span className="font-medium text-[var(--foreground)]"> · {unit.courseName}</span> : null}
                             </span>
+                            {unit.isLabTrack && (
+                              <span className="shrink-0 rounded px-1 py-px text-[10px] font-bold bg-[var(--card)]/90 course-ink border border-current/30">
+                                TN
+                              </span>
+                            )}
                             {isPinned && <Pin size={13} className="course-ink shrink-0" aria-label="Đã ghim" />}
                           </span>
                           {partialLabel && (
@@ -747,7 +752,7 @@ export function ScheduleView({
                   color={courseColor(selectedCourses, selected.block.unit.courseCode)}
                   style={selected.pos}
                   onClose={closePopover}
-                  onChangeClass={onOpenCourseDetail}
+                  onChangeClass={(code, isLab) => onOpenCourseDetail(code, isLab ? 'lab' : 'main')}
                   onClassFull={(unit) => onClassFull(unit, currentSchedule)}
                 />
               )}
