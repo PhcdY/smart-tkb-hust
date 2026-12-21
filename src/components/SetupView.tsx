@@ -327,44 +327,48 @@ export function SetupView({ onOpenCourseDetail }: SetupViewProps) {
                   return (
                     <li
                       key={code}
-                      className={`flex items-center gap-4 px-5 py-4 border-t border-[var(--border)] ${zeroLeft ? 'bg-[var(--error-soft)]/60' : ''}`}
+                      className={`flex flex-col sm:flex-row sm:items-center gap-3 sm:gap-4 px-4 sm:px-5 py-3.5 sm:py-4 border-t border-[var(--border)] ${zeroLeft ? 'bg-[var(--error-soft)]/60' : ''}`}
                       style={{ ['--c' as string]: courseColor(selectedCourses, code) }}
                     >
-                      <span aria-hidden="true" className="course-dot w-3 h-3 rounded-full shrink-0" />
-                      <div className="flex-1 min-w-0">
-                        <div className="min-w-0">
-                          <b>{code}</b> <span className="ml-1">{info?.name || (datasetLoading ? 'Đang tải…' : 'Không có trong dữ liệu kỳ này')}</span>
-                        </div>
-                        <div className="mt-1 flex flex-wrap items-center gap-2 text-[13px] text-[var(--muted-foreground)] tabular-nums">
-                          {!datasetLoading && (
-                            <span>
-                              {info?.credits ?? 0} tín chỉ ·{' '}
-                              {available === total ? `${total} lớp` : `${available}/${total} lớp phù hợp`}
-                            </span>
-                          )}
-                          {!datasetLoading && status && <span className={`chip ${status.cls}`}>{status.text}</span>}
-                          {hiddenCount > 0 && <span className="chip chip-neutral">Đã ẩn {hiddenCount} lớp</span>}
-                          {includeLabCourses.includes(code) && <span className="chip chip-neutral">Kèm thí nghiệm</span>}
+                      <div className="flex items-start sm:items-center gap-3 flex-1 min-w-0">
+                        <span aria-hidden="true" className="course-dot w-3 h-3 rounded-full shrink-0 mt-1.5 sm:mt-0" />
+                        <div className="flex-1 min-w-0">
+                          <div className="min-w-0">
+                            <b>{code}</b> <span className="ml-1">{info?.name || (datasetLoading ? 'Đang tải…' : 'Không có trong dữ liệu kỳ này')}</span>
+                          </div>
+                          <div className="mt-1 flex flex-wrap items-center gap-2 text-[13px] text-[var(--muted-foreground)] tabular-nums">
+                            {!datasetLoading && (
+                              <span>
+                                {info?.credits ?? 0} tín chỉ ·{' '}
+                                {available === total ? `${total} lớp` : `${available}/${total} lớp phù hợp`}
+                              </span>
+                            )}
+                            {!datasetLoading && status && <span className={`chip ${status.cls}`}>{status.text}</span>}
+                            {hiddenCount > 0 && <span className="chip chip-neutral">Đã ẩn {hiddenCount} lớp</span>}
+                            {includeLabCourses.includes(code) && <span className="chip chip-neutral">Kèm thí nghiệm</span>}
+                          </div>
                         </div>
                       </div>
-                      <button
-                        type="button"
-                        onClick={() => onOpenCourseDetail(code)}
-                        title={pinnedId ? 'Đổi hoặc bỏ ghim lớp' : 'Đang để hệ thống tự chọn lớp. Bấm để xem và ghim lớp cụ thể.'}
-                        className={`btn shrink-0 ${pinnedId ? 'border border-[var(--primary)] bg-[var(--primary-soft)] text-[var(--primary)]' : 'btn-secondary'}`}
-                      >
-                        {pinnedId ? `Lớp ${pinnedId}` : 'Tự động xếp lớp'}
-                        <ChevronDown size={16} />
-                      </button>
-                      <button
-                        type="button"
-                        onClick={() => removeCourse(code)}
-                        aria-label={`Bỏ môn ${code}`}
-                        title="Bỏ môn này"
-                        className="btn btn-ghost btn-icon shrink-0 hover:text-[var(--error)]"
-                      >
-                        <X size={18} />
-                      </button>
+                      <div className="flex items-center justify-end gap-2 pl-6 sm:pl-0 shrink-0">
+                        <button
+                          type="button"
+                          onClick={() => onOpenCourseDetail(code)}
+                          title={pinnedId ? 'Đổi hoặc bỏ ghim lớp' : 'Đang để hệ thống tự chọn lớp. Bấm để xem và ghim lớp cụ thể.'}
+                          className={`btn shrink-0 ${pinnedId ? 'border border-[var(--primary)] bg-[var(--primary-soft)] text-[var(--primary)]' : 'btn-secondary'}`}
+                        >
+                          {pinnedId ? `Lớp ${pinnedId}` : 'Tự động xếp lớp'}
+                          <ChevronDown size={16} />
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => removeCourse(code)}
+                          aria-label={`Bỏ môn ${code}`}
+                          title="Bỏ môn này"
+                          className="btn btn-ghost btn-icon shrink-0 hover:text-[var(--error)]"
+                        >
+                          <X size={18} />
+                        </button>
+                      </div>
                     </li>
                   );
                 })}

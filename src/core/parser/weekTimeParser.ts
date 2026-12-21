@@ -133,8 +133,8 @@ export function parseTimeRange(
 
   const spNum = Number(cleanCell(startPeriodRaw));
   const epNum = Number(cleanCell(endPeriodRaw));
-  const startPeriod = Number.isFinite(spNum) && spNum > 0 ? Math.trunc(spNum) : null;
-  const endPeriod = Number.isFinite(epNum) && epNum > 0 ? Math.trunc(epNum) : null;
+  const startPeriod = Number.isFinite(spNum) && spNum >= 1 && spNum <= 16 ? Math.trunc(spNum) : null;
+  const endPeriod = Number.isFinite(epNum) && epNum >= 1 && epNum <= 16 ? Math.trunc(epNum) : null;
 
   // "0645-0910"
   const compact = timeStr.match(/^(\d{2})(\d{2})-(\d{2})(\d{2})$/);

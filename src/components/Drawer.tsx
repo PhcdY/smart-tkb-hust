@@ -54,7 +54,7 @@ export function Drawer({ open, title, subtitle, onClose, footer, children, modal
             <X size={18} strokeWidth={2} />
           </button>
         </div>
-        <div className="flex-1 overflow-y-auto p-5 text-sm">{children}</div>
+        <div className="flex-1 overflow-y-auto overflow-x-hidden p-5 text-sm">{children}</div>
         {footer && (
           <div className="px-5 py-4 border-t border-[var(--border)] bg-[var(--background)]/60 shrink-0">
             {footer}

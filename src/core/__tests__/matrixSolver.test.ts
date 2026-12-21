@@ -8,6 +8,7 @@ import {
   computeMaxConsecutivePeriods,
   halfDayOffToMatrix,
   isRegularSession,
+  sessionPeriodsCount,
   sessionSlots,
 } from '../timeSlots';
 import { migratePersistedState } from '../../store/useSchedulerStore';
@@ -136,6 +137,21 @@ describe('timeSlots: regular, orphan, rare, consecutive periods', () => {
       '3-1': 'block',
       '5-4': 'block',
     });
+  });
+
+  it('handles HHMM clock values stored in startPeriod/endPeriod safely', () => {
+    expect(sessionPeriodsCount({ startPeriod: 645, endPeriod: 745, startMin: 405, endMin: 465 })).toBe(1);
+    expect(sessionPeriodsCount({ startPeriod: 1500, endPeriod: 1700, startMin: 900, endMin: 1020 })).toBe(2);
+
+    for (const info of Object.values(ds.courses)) {
+      for (const u of [...info.mainUnits, ...(info.labUnits || [])]) {
+        for (const s of u.sessions) {
+          const p = sessionPeriodsCount(s);
+          expect(p).toBeGreaterThanOrEqual(1);
+          expect(p).toBeLessThanOrEqual(12);
+        }
+      }
+    }
   });
 });
 

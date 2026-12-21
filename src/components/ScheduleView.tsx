@@ -596,7 +596,7 @@ export function ScheduleView({
         {!preview && <DiagnosticsBar issues={issues} onFixIssue={onFixIssue} />}
 
         {/* Calendar */}
-        <div className={`card overflow-x-auto ${preview ? 'ring-2 ring-[var(--primary)]' : ''}`}>
+        <div className={`card overflow-hidden ${preview ? 'ring-2 ring-[var(--primary)]' : ''}`}>
           {preview && (
             <div className="sticky top-0 z-20 flex flex-wrap items-center justify-between gap-2 px-4 py-2.5 bg-[var(--primary-soft)] border-b border-[var(--primary)]/30 text-sm">
               <span className="font-semibold text-[var(--primary)]">
@@ -628,7 +628,8 @@ export function ScheduleView({
             onPlaying={setPlayingWeeks}
             partialCount={partialCount}
           />
-          <div className="min-w-[760px] pr-2 pb-3">
+          <div className="overflow-x-auto">
+          <div className="min-w-[620px] pr-2 pb-3">
             <div className="flex pl-14 border-b border-[var(--border)]">
               {days.map((d) => {
                 const courses = new Set(
@@ -751,6 +752,7 @@ export function ScheduleView({
                 />
               )}
             </div>
+          </div>
           </div>
         </div>
 

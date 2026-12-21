@@ -11,8 +11,20 @@ export const SLOT_RANGES: Record<number, [number, number]> = {
 export const REGULAR_MIN_WEEKS = 6;
 export const CONSECUTIVE_GAP_MAX_MIN = 15;
 
-export function sessionPeriodsCount(s: { startPeriod: number | null; endPeriod: number | null; startMin: number; endMin: number }): number {
-  if (s.startPeriod !== null && s.endPeriod !== null && s.endPeriod >= s.startPeriod) {
+export function sessionPeriodsCount(s: {
+  startPeriod: number | null;
+  endPeriod: number | null;
+  startMin: number;
+  endMin: number;
+}): number {
+  if (
+    s.startPeriod !== null &&
+    s.endPeriod !== null &&
+    s.startPeriod >= 1 &&
+    s.startPeriod <= 16 &&
+    s.endPeriod >= s.startPeriod &&
+    s.endPeriod <= 16
+  ) {
     return s.endPeriod - s.startPeriod + 1;
   }
   return Math.max(1, Math.round((s.endMin - s.startMin) / 50));
