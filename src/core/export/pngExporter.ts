@@ -9,6 +9,8 @@ export interface PngExportOptions {
   showClassId: boolean;
   customBgDataUrl?: string | null;
   title?: string;
+  brandColor?: string;
+  lunchWindow?: [number, number];
 }
 
 const LIGHT_COLORS = ['#2563eb', '#0f766e', '#9333ea', '#c2410c', '#be123c', '#4338ca', '#0369a1', '#15803d'];
@@ -52,6 +54,11 @@ export async function exportScheduleToPng(schedule: RankedSchedule, options: Png
   ctx.fillStyle = bg;
   ctx.fillRect(0, 0, width, height);
 
+  if (options.brandColor) {
+    ctx.fillStyle = options.brandColor;
+    ctx.fillRect(0, 0, width, 6);
+  }
+
   if (options.theme === 'custom' && options.customBgDataUrl) {
     const img = new Image();
     img.src = options.customBgDataUrl;
@@ -77,7 +84,7 @@ export async function exportScheduleToPng(schedule: RankedSchedule, options: Png
   ctx.font = `700 ${options.ratio === '16:9' ? 28 : 38}px -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif`;
   ctx.textAlign = 'left';
   ctx.textBaseline = 'middle';
-  ctx.fillText(options.title || 'Thời khóa biểu HUST', tableLeft, headerH / 2 - 6);
+  ctx.fillText(options.title || 'Thời khóa biểu', tableLeft, headerH / 2 - 6);
 
   ctx.fillStyle = textMuted;
   ctx.font = `500 ${options.ratio === '16:9' ? 16 : 20}px -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif`;
@@ -148,8 +155,9 @@ export async function exportScheduleToPng(schedule: RankedSchedule, options: Png
   }
 
   // Lunch band
-  const lTop = toY(705);
-  const lBot = toY(750);
+  const [lunchStart, lunchEnd] = options.lunchWindow ?? [705, 750];
+  const lTop = toY(lunchStart);
+  const lBot = toY(lunchEnd);
   ctx.fillStyle = isDark ? 'rgba(255,255,255,0.03)' : 'rgba(0,0,0,0.03)';
   ctx.fillRect(gridLeft, lTop, gridW, lBot - lTop);
 

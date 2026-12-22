@@ -28,6 +28,7 @@
   --secondary-foreground: #1c2430;
   --link: #3346d3;
   --brand: #c8102e;
+  --brand-accent: #e11d48;
   --success: #157f4c;
   --success-soft: #e7f6ee;
   --warning: #8a4b00;
@@ -68,6 +69,7 @@
   --secondary-foreground: #dce3ec;
   --link: #95a2f8;
   --brand: #e2334f;
+  --brand-accent: #fb7185;
   --success: #4cc98d;
   --success-soft: #133325;
   --warning: #f0b45a;
@@ -109,6 +111,12 @@ body {
   font-family: var(--font-sans);
   font-size: 15px;
   -webkit-font-smoothing: antialiased;
+  transition: background-color 200ms ease, color 160ms ease;
+}
+
+header,
+.card {
+  transition: background-color 200ms ease, border-color 200ms ease;
 }
 
 button,
@@ -363,7 +371,7 @@ textarea {
 .course-block.is-active {
   outline: 2px solid var(--primary);
   outline-offset: 1px;
-  box-shadow: 0 6px 18px rgba(51, 70, 211, 0.22);
+  box-shadow: 0 6px 18px color-mix(in srgb, var(--primary) 26%, transparent);
   z-index: 22;
 }
 
@@ -414,6 +422,11 @@ textarea {
 }
 
 @media (prefers-reduced-motion: reduce) {
+  body,
+  header,
+  .card {
+    transition: none;
+  }
   .pop-in,
   .toast-in {
     animation: none;

@@ -2,12 +2,16 @@ import { useEffect, useMemo, useRef, useState } from 'react';
 import { ChevronDown, Copy, Loader2, RotateCcw, Send, X } from 'lucide-react';
 import { useSchedulerStore } from '../store/useSchedulerStore';
 import { diagnose } from '../core/assistant/diagnostics';
-import { SUGGESTED_SAMPLES } from '../core/nlp/lexicon';
+import { getSuggestedSamples } from '../core/nlp/lexicon';
+import { getDatasetSchoolMeta } from '../core/schoolMeta';
+import { formatMinutes } from '../core/parser/weekTimeParser';
 import { clearNlpMisses, loadNlpMisses } from '../core/assistant/assistantEngine';
 import { ProposalCard } from './ProposalCard';
 
 export function AssistantDrawerBody() {
+  const dataset = useSchedulerStore((s) => s.dataset);
   const chatMessages = useSchedulerStore((s) => s.chatMessages);
+  const suggestedSamples = useMemo(() => getSuggestedSamples(dataset), [dataset]);
   const preview = useSchedulerStore((s) => s.preview);
   const setPreview = useSchedulerStore((s) => s.setPreview);
   const applyProposal = useSchedulerStore((s) => s.applyProposal);
@@ -88,7 +92,7 @@ export function AssistantDrawerBody() {
       {/* Collapsible example sentences */}
       {samplesOpen && (
         <div className="rounded-xl border border-[var(--border)] bg-[var(--background)] p-3 space-y-2.5 text-xs">
-          {SUGGESTED_SAMPLES.map((g) => (
+          {suggestedSamples.map((g) => (
             <div key={g.group} className="space-y-1">
               <div className="font-semibold text-[var(--muted-foreground)]">{g.group}</div>
               <div className="flex flex-wrap gap-1.5">
@@ -221,6 +225,7 @@ export function AssistantDrawerBody() {
 }
 
 export function AssistantDrawerFooter({ input, setInput }: { input: string; setInput: (v: string) => void }) {
+  const dataset = useSchedulerStore((s) => s.dataset);
   const sendChatCommand = useSchedulerStore((s) => s.sendChatCommand);
   const runFixIssue = useSchedulerStore((s) => s.runFixIssue);
   const results = useSchedulerStore((s) => s.results);
@@ -231,10 +236,11 @@ export function AssistantDrawerFooter({ input, setInput }: { input: string; setI
   const totalFound = useSchedulerStore((s) => s.totalFound);
   const solving = useSchedulerStore((s) => s.solving);
 
+  const schoolMeta = useMemo(() => getDatasetSchoolMeta(dataset), [dataset]);
   const currentSchedule = results[currentIdx] || null;
   const issues = useMemo(
-    () => diagnose(currentSchedule, constraints, weights),
-    [currentSchedule, constraints, weights]
+    () => diagnose(currentSchedule, constraints, weights, schoolMeta),
+    [currentSchedule, constraints, weights, schoolMeta]
   );
 
   const dynamicChips = useMemo(() => {
@@ -247,7 +253,7 @@ export function AssistantDrawerFooter({ input, setInput }: { input: string; setI
         const dLabel = issue.days.length === 1 ? `T${issue.days[0]}` : 'ngày lẻ';
         list.push({ label: `Xử lý ngày lẻ ${dLabel}`, run: () => void runFixIssue(issue) });
       } else if (issue.kind === 'kip1') {
-        list.push({ label: 'Thử né kíp 1', run: () => void runFixIssue(issue) });
+        list.push({ label: `Thử né ${schoolMeta.earlySlotLabel}`, run: () => void runFixIssue(issue) });
       } else {
         list.push({ label: `Sửa: ${issue.title.slice(0, 22)}`, run: () => void runFixIssue(issue) });
       }
@@ -256,11 +262,11 @@ export function AssistantDrawerFooter({ input, setInput }: { input: string; setI
       return [
         { label: 'Nghỉ thứ 7', run: () => sendChatCommand('nghỉ thứ 7') },
         { label: 'Đi học 3 ngày', run: () => sendChatCommand('đi học 3 ngày') },
-        { label: 'Né kíp 1', run: () => sendChatCommand('né kíp 1') },
+        { label: `Né ${schoolMeta.earlySlotLabel}`, run: () => sendChatCommand(`né ${schoolMeta.earlySlotLabel}`) },
       ];
     }
     return list;
-  }, [issues, solving, selectedCourses.length, totalFound, sendChatCommand, runFixIssue]);
+  }, [issues, solving, selectedCourses.length, totalFound, sendChatCommand, runFixIssue, schoolMeta]);
 
   const send = (text: string) => {
     if (!text.trim()) return;
@@ -290,7 +296,7 @@ export function AssistantDrawerFooter({ input, setInput }: { input: string; setI
           onKeyDown={(e) => {
             if (e.key === 'Enter') send(input);
           }}
-          placeholder="VD: đi học 3 ngày và về trước 5h30..."
+          placeholder={`VD: đi học 3 ngày và về trước ${formatMinutes(schoolMeta.afternoonEndMin)}...`}
           className="field flex-1 min-w-0"
         />
         <button

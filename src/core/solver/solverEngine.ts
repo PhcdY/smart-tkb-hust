@@ -5,12 +5,15 @@ import type {
   HardConstraints,
   RankedSchedule,
   ScheduleUnit,
+  SchoolScheduleMeta,
   Session,
   SolverInput,
   SolverOutput,
   SolverProgress,
   TimeMatrix,
 } from '../types';
+import { formatMinutes } from '../parser/weekTimeParser';
+import { HUST_SCHEDULE_META } from '../schoolMeta';
 import {
   compareRanked,
   computePeakDailyPeriods,
@@ -71,11 +74,15 @@ const OPEN_CONSTRAINTS: HardConstraints = {
   friendMode: 'soft',
 };
 
-function overlapsBusy(session: Session, c: HardConstraints): boolean {
+function overlapsBusy(
+  session: Session,
+  c: HardConstraints,
+  slotRanges: Record<number, [number, number]> = HUST_SCHEDULE_META.slotRanges
+): boolean {
   if (session.startMin < c.minStartMin || session.endMin > c.maxEndMin) return true;
 
   if (c.timeMatrix) {
-    const slots = sessionSlots(session);
+    const slots = sessionSlots(session, slotRanges);
     for (let i = 0; i < slots.length; i++) {
       if (c.timeMatrix[`${session.day}-${slots[i]}`] === 'block') return true;
     }
@@ -113,7 +120,8 @@ function filterUnits(
   constraints: HardConstraints,
   excludedSet: Set<string>,
   pinnedId: string | undefined,
-  friendHardSet: Set<string>
+  friendHardSet: Set<string>,
+  meta: SchoolScheduleMeta = HUST_SCHEDULE_META
 ): ScheduleUnit[] {
   const result: ScheduleUnit[] = [];
   const exceptSet =
@@ -139,7 +147,7 @@ function filterUnits(
     const isExemptFromTime =
       exceptSet !== null &&
       (exceptSet.has(u.primaryClassId) || u.classIds.some((id) => exceptSet.has(id)));
-    if (!isExemptFromTime && u.sessions.some((s) => overlapsBusy(s, constraints))) continue;
+    if (!isExemptFromTime && u.sessions.some((s) => overlapsBusy(s, constraints, meta.slotRanges))) continue;
 
     result.push(u);
   }
@@ -176,27 +184,38 @@ function sessionsConflict(a: CompiledSession, b: CompiledSession, allowAltWeeks:
   return (a.weeksMask & b.weeksMask) !== 0n;
 }
 
-function violatesLunch(existing: CompiledSession[], candidate: CompiledSession): boolean {
+function violatesLunch(
+  existing: CompiledSession[],
+  candidate: CompiledSession,
+  meta: SchoolScheduleMeta = HUST_SCHEDULE_META
+): boolean {
+  const [mFloor, mCeil, aFloor, aCeil] = meta.lunchCrossBounds;
   for (const s of existing) {
     if (s.day !== candidate.day) continue;
     const earlier = s.endMin <= candidate.startMin ? s : candidate.endMin <= s.startMin ? candidate : null;
     if (!earlier) continue;
     const later = earlier === s ? candidate : s;
-    const isLunchCross = earlier.endMin >= 680 && earlier.endMin <= 760 && later.startMin >= 720 && later.startMin <= 810;
+    const isLunchCross = earlier.endMin >= mFloor && earlier.endMin <= mCeil && later.startMin >= aFloor && later.startMin <= aCeil;
     if (!isLunchCross) continue;
     const weeksHit = earlier.weeksMask === 0n || later.weeksMask === 0n || (earlier.weeksMask & later.weeksMask) !== 0n;
-    if (weeksHit && later.startMin - earlier.endMin < 40) return true;
+    if (weeksHit && later.startMin - earlier.endMin < meta.lunchMinGapMin) return true;
   }
   return false;
 }
 
-function unitsCompatible(a: CompiledUnit, b: CompiledUnit, allowAltWeeks: boolean, requireLunch: boolean): boolean {
+function unitsCompatible(
+  a: CompiledUnit,
+  b: CompiledUnit,
+  allowAltWeeks: boolean,
+  requireLunch: boolean,
+  meta: SchoolScheduleMeta = HUST_SCHEDULE_META
+): boolean {
   for (let i = 0; i < a.sessions.length; i++) {
     const sa = a.sessions[i];
     for (let j = 0; j < b.sessions.length; j++) {
       if (sessionsConflict(sa, b.sessions[j], allowAltWeeks)) return false;
     }
-    if (requireLunch && violatesLunch(b.sessions, sa)) return false;
+    if (requireLunch && violatesLunch(b.sessions, sa, meta)) return false;
   }
   return true;
 }
@@ -206,7 +225,8 @@ function buildSlots(
   includeLabCourses: string[],
   pinnedClasses: Record<string, string>,
   excludedClasses: string[],
-  constraints: HardConstraints
+  constraints: HardConstraints,
+  meta: SchoolScheduleMeta = HUST_SCHEDULE_META
 ): Array<{ key: string; label: string; courseCode: string; isLab: boolean; units: ScheduleUnit[] }> {
   const excludedSet = new Set(excludedClasses);
   const labSet = new Set(includeLabCourses);
@@ -219,7 +239,7 @@ function buildSlots(
 
   for (const info of courseInfos) {
     const pinnedId = pinnedClasses[info.code];
-    const mainFiltered = filterUnits(info.mainUnits, constraints, excludedSet, pinnedId, friendHardSet);
+    const mainFiltered = filterUnits(info.mainUnits, constraints, excludedSet, pinnedId, friendHardSet, meta);
     slots.push({
       key: info.code,
       label: `${info.code} (${info.name})`,
@@ -230,7 +250,7 @@ function buildSlots(
 
     if (labSet.has(info.code) && info.hasLabTrack && info.labUnits.length > 0) {
       const labPinned = pinnedClasses[`${info.code}:TN`];
-      const labFiltered = filterUnits(info.labUnits, constraints, excludedSet, labPinned, friendHardSet);
+      const labFiltered = filterUnits(info.labUnits, constraints, excludedSet, labPinned, friendHardSet, meta);
       slots.push({
         key: `${info.code}:TN`,
         label: `${info.code} · TN`,
@@ -292,7 +312,12 @@ interface SearchUnit extends CompiledUnit {
   dayMask: number;
 }
 
-function unitStats(unit: ScheduleUnit, friendSet: Set<string>, timeMatrix?: TimeMatrix): UnitStats {
+function unitStats(
+  unit: ScheduleUnit,
+  friendSet: Set<string>,
+  timeMatrix?: TimeMatrix,
+  meta: SchoolScheduleMeta = HUST_SCHEDULE_META
+): UnitStats {
   let kip1 = 0;
   let startSum = 0;
   let afternoon = 0;
@@ -300,12 +325,12 @@ function unitStats(unit: ScheduleUnit, friendSet: Set<string>, timeMatrix?: Time
   let matrixAvoid = 0;
   let matrixPrefer = 0;
   for (const s of unit.sessions) {
-    if (s.startMin <= 420) kip1++;
+    if (s.startMin <= meta.earlyCutoffMin) kip1++;
     startSum += s.startMin;
     if (s.shift === 'afternoon' || s.shift === 'evening') afternoon++;
     if (s.endMin > maxEnd) maxEnd = s.endMin;
     if (timeMatrix) {
-      const mv = sessionMatrixValue(s, timeMatrix);
+      const mv = sessionMatrixValue(s, timeMatrix, meta.slotRanges);
       if (mv === -1) matrixAvoid++;
       else if (mv === 1) matrixPrefer++;
     }
@@ -345,14 +370,19 @@ function lowerBound(arr: number[], x: number): number {
  * Classes of one course that meet at exactly the same times, weeks and buildings give the same timetable,
  * so only the best one of each group (friend match first, then most open seats) is searched.
  */
-function collapseSameTime(units: ScheduleUnit[], friendSet: Set<string>, timeMatrix?: TimeMatrix): SearchUnit[] {
+function collapseSameTime(
+  units: ScheduleUnit[],
+  friendSet: Set<string>,
+  timeMatrix?: TimeMatrix,
+  meta: SchoolScheduleMeta = HUST_SCHEDULE_META
+): SearchUnit[] {
   const groups = new Map<string, SearchUnit>();
   for (const unit of units) {
     const key = unit.sessions
       .map((s) => `${s.day},${s.startMin},${s.endMin},${s.weeksMask},${s.building || ''}`)
       .sort()
       .join(';');
-    const stats = unitStats(unit, friendSet, timeMatrix);
+    const stats = unitStats(unit, friendSet, timeMatrix, meta);
     const prev = groups.get(key);
     if (!prev) {
       groups.set(key, { ...compileUnit(unit), stats, sameTimeCount: 1, dayMask: dayMaskOf(unit) });
@@ -396,12 +426,13 @@ function runCoreSearch(
     return { results: [], totalFound: 0, capped: false, pruned: false };
   }
 
+  const meta = input.schoolMeta ?? HUST_SCHEDULE_META;
   const friendIds = constraints.friendClassIds.map((id) => id.trim()).filter(Boolean);
   const friendSet = new Set(friendIds);
   const { hasAvoid, hasPrefer } = analyzeMatrixSoftModes(constraints.timeMatrix);
   const hasSoftMatrix = hasAvoid || hasPrefer;
-  const evalOpts = { lite: true, timeMatrix: constraints.timeMatrix, orphanMaxPeriods: constraints.orphanMaxPeriods };
-  const evalOptsFull = { lite: false, timeMatrix: constraints.timeMatrix, orphanMaxPeriods: constraints.orphanMaxPeriods };
+  const evalOpts = { lite: true, timeMatrix: constraints.timeMatrix, orphanMaxPeriods: constraints.orphanMaxPeriods, schoolMeta: meta };
+  const evalOptsFull = { lite: false, timeMatrix: constraints.timeMatrix, orphanMaxPeriods: constraints.orphanMaxPeriods, schoolMeta: meta };
   const orphanMaxPeriods = constraints.orphanMaxPeriods ?? 3;
   const minDaysReq = Math.max(1, constraints.minDays ?? 1);
   const checkNoOrphan = Boolean(constraints.noOrphanDay);
@@ -411,7 +442,7 @@ function runCoreSearch(
   // and more branches can be skipped.
   const ordered = slots
     .map((slot) => {
-      const units = collapseSameTime(slot.units, friendSet, hasSoftMatrix ? constraints.timeMatrix : undefined);
+      const units = collapseSameTime(slot.units, friendSet, hasSoftMatrix ? constraints.timeMatrix : undefined, meta);
       const solo = new Map<SearchUnit, RankedSchedule>();
       for (const u of units) {
         const { metrics, breakdown } = evaluateSchedule([u.unit], friendIds, evalOptsFull);
@@ -621,9 +652,10 @@ function runCoreSearch(
         if (!weeksOverlapCompiled(a, c)) continue;
         const gap = c.startMin - a.endMin;
         if (gap < 0) continue;
-        const isLunchCross = a.endMin >= 680 && a.endMin <= 760 && c.startMin >= 720 && c.startMin <= 810;
+        const [mFloor, mCeil, aFloor, aCeil] = meta.lunchCrossBounds;
+        const isLunchCross = a.endMin >= mFloor && a.endMin <= mCeil && c.startMin >= aFloor && c.startMin <= aCeil;
         if (isLunchCross) {
-          if (gap < 40) tightLunch++;
+          if (gap < meta.lunchMinGapMin) tightLunch++;
           if (gap > 90) gapMin += gap - 60;
         } else if (gap > 20) {
           gapMin += gap;
@@ -645,7 +677,9 @@ function runCoreSearch(
     const curFrac = sSessions > 0 ? sAfternoon / sSessions : null;
     const minFrac = curFrac === null ? Math.min(0, sufMinAftFrac[nextDepth]) : Math.min(curFrac, sufMinAftFrac[nextDepth]);
     const maxFrac = curFrac === null ? Math.max(0, sufMaxAftFrac[nextDepth]) : Math.max(curFrac, sufMaxAftFrac[nextDepth]);
-    b.finishEarly = clamp(100 - (Math.max(0, Math.max(sMaxEnd, sufMinMaxEnd[nextDepth]) - 705) / 345) * 45 - Math.max(0, minFrac) * 55);
+    const morningRef = meta.lunchWindow[0];
+    const finishSpan = Math.max(180, meta.afternoonEndMin - morningRef);
+    b.finishEarly = clamp(100 - (Math.max(0, Math.max(sMaxEnd, sufMinMaxEnd[nextDepth]) - morningRef) / finishSpan) * 45 - Math.max(0, minFrac) * 55);
     b.preferAfternoon = clamp(Math.min(1, maxFrac) * 100);
 
     b.friendMatch =
@@ -791,7 +825,7 @@ function runCoreSearch(
             break;
           }
         }
-        if (ok && constraints.requireLunchBreak && violatesLunch(placedSessions, sa)) {
+        if (ok && constraints.requireLunchBreak && violatesLunch(placedSessions, sa, meta)) {
           ok = false;
         }
       }
@@ -924,13 +958,14 @@ function hasAnyTimeOverlapFree(
   unitsA: ScheduleUnit[],
   unitsB: ScheduleUnit[],
   allowAltWeeks: boolean,
-  requireLunch: boolean
+  requireLunch: boolean,
+  meta: SchoolScheduleMeta = HUST_SCHEDULE_META
 ): boolean {
   const cA = unitsA.map(compileUnit);
   const cB = unitsB.map(compileUnit);
   for (let i = 0; i < cA.length; i++) {
     for (let j = 0; j < cB.length; j++) {
-      if (unitsCompatible(cA[i], cB[j], allowAltWeeks, requireLunch)) return true;
+      if (unitsCompatible(cA[i], cB[j], allowAltWeeks, requireLunch, meta)) return true;
     }
   }
   return false;
@@ -939,7 +974,8 @@ function hasAnyTimeOverlapFree(
 function explainZeroResults(input: SolverInput): ConflictReport {
   const suggestions: ConflictSuggestion[] = [];
   const { courseInfos, includeLabCourses, pinnedClasses, excludedClasses, constraints } = input;
-  const baseSlots = buildSlots(courseInfos, includeLabCourses, pinnedClasses, excludedClasses, constraints);
+  const meta = input.schoolMeta ?? HUST_SCHEDULE_META;
+  const baseSlots = buildSlots(courseInfos, includeLabCourses, pinnedClasses, excludedClasses, constraints, meta);
 
   // TIER A: Check courses filtered down to 0 candidates
   const emptySlots = baseSlots.filter((s) => s.units.length === 0);
@@ -978,7 +1014,8 @@ function explainZeroResults(input: SolverInput): ConflictReport {
           { ...constraints, ...patch },
           clearEx ? new Set() : excludedSet,
           undefined,
-          patch.friendMode === 'soft' ? new Set() : friendHardSet
+          patch.friendMode === 'soft' ? new Set() : friendHardSet,
+          meta
         ).length > 0;
 
       if (constraints.programs.length > 0 && hasWithRelaxed({ programs: [] })) {
@@ -1049,8 +1086,8 @@ function explainZeroResults(input: SolverInput): ConflictReport {
         .map(([k]) => k);
       const slotLabel = (k: string) => {
         const [d, s] = k.split('-');
-        const names: Record<string, string> = { '1': 'Kíp 1', '2': 'Kíp 2', '3': 'Kíp 3', '4': 'Kíp 4', '5': 'Tối' };
-        return `${names[s] || `Kíp ${s}`} T${d}`;
+        const label = meta.slotNames[Number(s)] || `Ca ${s}`;
+        return `${label} T${d}`;
       };
       if (blockKeys.length > 0) {
         let singleBlockFound = false;
@@ -1144,14 +1181,14 @@ function explainZeroResults(input: SolverInput): ConflictReport {
     for (let j = i + 1; j < baseSlots.length; j++) {
       const a = baseSlots[i];
       const b = baseSlots[j];
-      if (!hasAnyTimeOverlapFree(a.units, b.units, constraints.allowAltWeeks, constraints.requireLunchBreak)) {
+      if (!hasAnyTimeOverlapFree(a.units, b.units, constraints.allowAltWeeks, constraints.requireLunchBreak, meta)) {
         const rawA = a.isLab
           ? courseInfos.find((c) => c.code === a.courseCode)?.labUnits || []
           : courseInfos.find((c) => c.code === a.courseCode)?.mainUnits || [];
         const rawB = b.isLab
           ? courseInfos.find((c) => c.code === b.courseCode)?.labUnits || []
           : courseInfos.find((c) => c.code === b.courseCode)?.mainUnits || [];
-        const compatibleIfOpen = hasAnyTimeOverlapFree(rawA, rawB, true, false);
+        const compatibleIfOpen = hasAnyTimeOverlapFree(rawA, rawB, true, false, meta);
 
         if (!compatibleIfOpen) {
           addUnique(suggestions, {
@@ -1225,7 +1262,7 @@ function explainZeroResults(input: SolverInput): ConflictReport {
     },
     {
       active: constraints.requireLunchBreak,
-      title: 'Bắt buộc nghỉ trưa 40 phút đang chặn lịch',
+      title: `Bắt buộc nghỉ trưa ${meta.lunchMinGapMin} phút đang chặn lịch`,
       detail: 'Tắt ràng buộc cứng nghỉ trưa để xếp chung được các môn.',
       label: 'Tắt bắt buộc trưa',
       patch: { requireLunchBreak: false },
@@ -1242,7 +1279,7 @@ function explainZeroResults(input: SolverInput): ConflictReport {
     {
       active: constraints.minStartMin > 0 || constraints.maxEndMin < 1440,
       title: 'Biên giờ học sớm/muộn đang quá hẹp',
-      detail: 'Mở rộng cho phép học từ 06:45 đến tối.',
+      detail: `Mở rộng cho phép học từ ${formatMinutes(meta.earlyStartMin)} đến tối.`,
       label: 'Mở rộng giờ',
       patch: { minStartMin: 0, maxEndMin: 1440 },
       fix: { type: 'relaxTimeBounds' },
@@ -1314,7 +1351,8 @@ function explainZeroResults(input: SolverInput): ConflictReport {
       includeLabCourses,
       pinnedClasses,
       rc.clearEx ? [] : excludedClasses,
-      nextC
+      nextC,
+      meta
     );
     const res = runCoreSearch(testSlots, {
       ...input,
@@ -1337,7 +1375,7 @@ function explainZeroResults(input: SolverInput): ConflictReport {
   }
 
   // TIER D: Test relaxing ALL soft/optional filters at once
-  const openSlots = buildSlots(courseInfos, includeLabCourses, {}, [], OPEN_CONSTRAINTS);
+  const openSlots = buildSlots(courseInfos, includeLabCourses, {}, [], OPEN_CONSTRAINTS, meta);
   const openRes = runCoreSearch(openSlots, {
     ...input,
     constraints: OPEN_CONSTRAINTS,
@@ -1402,12 +1440,14 @@ export function solveSchedules(input: SolverInput, onProgress?: ProgressCallback
     return { results: [], totalFound: 0, capped: false, pruned: false, elapsedMs: 0, conflict: null, courseCandidateCounts: {} };
   }
 
+  const meta = input.schoolMeta ?? HUST_SCHEDULE_META;
   const slots = buildSlots(
     input.courseInfos,
     input.includeLabCourses,
     input.pinnedClasses,
     input.excludedClasses,
-    input.constraints
+    input.constraints,
+    meta
   );
   const courseCandidateCounts = computeCandidateCounts(slots);
 
@@ -1456,6 +1496,7 @@ export interface ReplacementInput {
   sortMode: SolverInput['sortMode'];
   weights: SolverInput['weights'];
   priority: SolverInput['priority'];
+  schoolMeta?: SchoolScheduleMeta;
 }
 
 /**
@@ -1465,11 +1506,12 @@ export interface ReplacementInput {
  */
 export function findReplacements(input: ReplacementInput): ReplacementOption[] {
   const { courseInfo, isLab, fullUnit, keptUnits, constraints } = input;
+  const meta = input.schoolMeta ?? HUST_SCHEDULE_META;
   const excludedSet = new Set([...input.excludedClasses, fullUnit.primaryClassId]);
   const friendIds = constraints.friendClassIds.map((id) => id.trim()).filter(Boolean);
   const friendHardSet = constraints.friendMode === 'hard' ? new Set(friendIds) : new Set<string>();
   const pool = (isLab ? courseInfo.labUnits : courseInfo.mainUnits).filter((u) => u.unitId !== fullUnit.unitId);
-  const allowed = new Set(filterUnits(pool, constraints, excludedSet, undefined, friendHardSet).map((u) => u.unitId));
+  const allowed = new Set(filterUnits(pool, constraints, excludedSet, undefined, friendHardSet, meta).map((u) => u.unitId));
 
   const sig = (u: ScheduleUnit) =>
     u.sessions
@@ -1490,7 +1532,7 @@ export function findReplacements(input: ReplacementInput): ReplacementOption[] {
         k.sessions.some(
           (b) =>
             sessionsConflict(a, b, constraints.allowAltWeeks) ||
-            (constraints.requireLunchBreak && (violatesLunch([b], a) || violatesLunch([a], b)))
+            (constraints.requireLunchBreak && (violatesLunch([b], a, meta) || violatesLunch([a], b, meta)))
         )
       );
       if (clash) conflictsWith.push(k.unit.courseCode);
@@ -1528,6 +1570,7 @@ export function findReplacements(input: ReplacementInput): ReplacementOption[] {
       const { metrics, breakdown } = evaluateSchedule(combined, friendIds, {
         timeMatrix: constraints.timeMatrix,
         orphanMaxPeriods: constraints.orphanMaxPeriods,
+        schoolMeta: meta,
       });
       schedule = {
         id: combined.map((u) => u.unitId).sort().join('|'),

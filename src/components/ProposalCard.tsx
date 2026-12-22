@@ -34,7 +34,9 @@ export function ProposalCard({ proposal, isPreviewing, onPreview, onApply }: Pro
               line.startsWith('Hết ') ||
               line.includes('bỏ ngày lẻ') ||
               line.includes('tốt hơn') ||
-              line.includes('không học kíp 1') ||
+              line.includes('không học') ||
+              line.includes('Bỏ hết buổi') ||
+              line.includes('Đã đủ nghỉ trưa') ||
               line.includes('đủ nghỉ trưa');
             const isWarn = line.startsWith('Đổi ') || line.includes('thêm ') || line.includes('giảm ');
             return (

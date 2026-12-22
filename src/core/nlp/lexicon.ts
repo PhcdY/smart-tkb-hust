@@ -1,4 +1,6 @@
-import type { SortCriterionKey } from '../types';
+import type { ParsedDataset, SortCriterionKey } from '../types';
+import { getDatasetSchoolMeta } from '../schoolMeta';
+import { formatMinutes } from '../parser/weekTimeParser';
 
 /** Token-level teencode / abbreviation expansion (after normalizeVi). */
 export const TEENCODE_MAP: Record<string, string> = {
@@ -106,7 +108,7 @@ export const PRESET_KEYWORDS: Array<{ id: string; label: string; regex: RegExp }
 ];
 
 export const WEIGHT_KEYWORDS: Array<{ key: SortCriterionKey; label: string; regex: RegExp }> = [
-  { key: 'sleepIn', label: 'Né kíp 1', regex: /\b(?:kip\s*1|06:45|6h45|day\s+som|hoc\s+som|kho\s+day\s+som|ngai\s+day\s+som|khong\s+day\s+som)\b/ },
+  { key: 'sleepIn', label: 'Né kíp 1', regex: /\b(?:kip\s*1|ca\s*1|slot\s*1|sang\s*1|ca\s+dau|tiet\s+dau|tiet\s*1|06:45|6h45|07:00|7h00|07:30|7h30|day\s+som|hoc\s+som|kho\s+day\s+som|ngai\s+day\s+som|khong\s+day\s+som)\b/ },
   { key: 'minGaps', label: 'Ít giờ chờ', regex: /\b(?:trong\s+giua\s+ca|cho\s+lau|gio\s+cho|gap|lien\s+mach|khong\s+trong)\b/ },
   { key: 'lunchBreak', label: 'Đủ nghỉ trưa', regex: /\b(?:nghi\s+trua|an\s+trua|kep\s+trua|sat\s+trua)\b/ },
   { key: 'noMarathon', label: 'Không học dồn', regex: /\b(?:hoc\s+don|hoc\s+lien|qua\s+tai\s+buoi|met)\b/ },
@@ -133,3 +135,43 @@ export const SUGGESTED_SAMPLES: Array<{ group: string; items: string[] }> = [
     items: ['cách 2 ok nhưng giữ nguyên giải tích, môn kia đổi sang sáng', 'bỏ cái vừa rồi', 'nới thêm 1 ngày'],
   },
 ];
+
+export function getSuggestedSamples(dataset?: ParsedDataset | null): Array<{ group: string; items: string[] }> {
+  if (!dataset || dataset.schoolId === 'hust') return SUGGESTED_SAMPLES;
+  const meta = getDatasetSchoolMeta(dataset);
+  const earlyLabel = meta.earlySlotLabel;
+  const endTime = formatMinutes(meta.afternoonEndMin);
+  const firstCourse = dataset.courseList[0];
+  const sampleCourseName = firstCourse ? firstCourse.name.split(/\s+/).slice(0, 3).join(' ').toLowerCase() : 'môn đầu tiên';
+  let sampleClassId = '';
+  for (const c of Object.values(dataset.courses)) {
+    const u = c.mainUnits[0];
+    if (u?.primaryClassId) {
+      sampleClassId = u.primaryClassId;
+      break;
+    }
+  }
+  return [
+    {
+      group: 'Giờ bận',
+      items: [
+        'nghỉ thứ 6',
+        `nghỉ sáng trừ thứ 3 nhưng không học ${earlyLabel}`,
+        'T4 bận 14h-16h',
+        sampleClassId ? `nghỉ sáng trừ khi học cùng lớp ${sampleClassId}` : 'nghỉ sáng thứ 2, thứ 4',
+      ],
+    },
+    {
+      group: 'Số ngày & giờ về',
+      items: [`đi học 3 ngày và về trước ${endTime}`, 'tối đa 4 ngày', 'ít nhất 3 ngày', 'không muốn ngày lẻ'],
+    },
+    {
+      group: 'Sửa lịch',
+      items: ['có 1 buổi bị lẻ xử lý sao', `né ${earlyLabel}`, `đổi môn ${sampleCourseName} sang sáng`, 'tại sao không ra lịch'],
+    },
+    {
+      group: 'Nối tiếp',
+      items: [`cách 2 ok nhưng giữ nguyên ${sampleCourseName}, môn kia đổi sang sáng`, 'bỏ cái vừa rồi', 'nới thêm 1 ngày'],
+    },
+  ];
+}

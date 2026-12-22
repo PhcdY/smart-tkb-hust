@@ -74,10 +74,13 @@ export function isRegularSession(s: Pick<Session, 'weeksMask'>): boolean {
 /**
  * All slot ids (1..5) that a session overlaps with.
  */
-export function sessionSlots(s: Pick<Session, 'startMin' | 'endMin'>): number[] {
+export function sessionSlots(
+  s: Pick<Session, 'startMin' | 'endMin'>,
+  slotRanges: Record<number, [number, number]> = SLOT_RANGES
+): number[] {
   const slots: number[] = [];
   for (let k = 1; k <= 5; k++) {
-    const range = SLOT_RANGES[k];
+    const range = slotRanges[k] || SLOT_RANGES[k];
     if (s.startMin < range[1] && s.endMin > range[0]) slots.push(k);
   }
   return slots;
@@ -91,12 +94,13 @@ export function sessionSlots(s: Pick<Session, 'startMin' | 'endMin'>): number[] 
  */
 export function sessionMatrixValue(
   s: Pick<Session, 'day' | 'startMin' | 'endMin'>,
-  matrix?: TimeMatrix
+  matrix?: TimeMatrix,
+  slotRanges: Record<number, [number, number]> = SLOT_RANGES
 ): -1 | 0 | 1 {
   if (!matrix) return 0;
   let hasPrefer = false;
   for (let k = 1; k <= 5; k++) {
-    const range = SLOT_RANGES[k];
+    const range = slotRanges[k] || SLOT_RANGES[k];
     if (!(s.startMin < range[1] && s.endMin > range[0])) continue;
     const cell = matrix[`${s.day}-${k}`];
     if (cell === -1) return -1;

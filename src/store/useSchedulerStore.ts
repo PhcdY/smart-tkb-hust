@@ -20,12 +20,20 @@ import type {
 } from '../core/types';
 import { SORT_PRESETS, computeWeightedScore, evaluateSchedule, fillMissingWeights, rerankSchedules } from '../core/scoring/scoreEngine';
 import { solveSchedules } from '../core/solver/solverEngine';
+import { HUST_SCHEDULE_META, getDatasetSchoolMeta } from '../core/schoolMeta';
 import { halfDayOffToMatrix, hasSoftMatrixCells } from '../core/timeSlots';
 import { fixIssue, refineProposal, swapCourse, type ActionProposal, type StoreOp, type TradeoffOption } from '../core/assistant/tools';
 import type { Issue } from '../core/assistant/diagnostics';
 import { runAssistantCommand } from '../core/assistant/assistantEngine';
 import { emptyDialogueContext } from '../core/nlp/dialogueContext';
 import type { ChatOp, ClarifyChoice, DialogueContext } from '../core/nlp/types';
+import {
+  deleteDatasetFromDb,
+  listSavedDatasets,
+  loadDatasetFromDb,
+  saveDatasetToDb,
+  type SavedDatasetMeta,
+} from '../core/storage/datasetStorage';
 import SolverWorker from '../core/solver/solver.worker.ts?worker';
 
 export const DEMO_COURSE_CODES = ['MI1121', 'AC2060', 'AC2070', 'BF2020', 'SSH1131'];
@@ -111,6 +119,10 @@ export function migratePersistedState(persisted: unknown, fromVersion: number): 
   // Auto-enable TN lab tracks once for existing users upgrading from v0..v4
   if (fromVersion < 5) {
     s.labAutoDefaultApplied = false;
+  }
+
+  if (typeof s.activeDatasetId !== 'string' || !s.activeDatasetId) {
+    s.activeDatasetId = 'hust-default';
   }
 
   // Migrate customPresets
@@ -202,9 +214,11 @@ interface SchedulerState {
   theme: 'light' | 'dark';
   /** Stop after scoring this many timetables; 0 = check every combination. */
   searchLimit: number;
+  activeDatasetId: string;
 
   // Runtime
   dataset: ParsedDataset | null;
+  savedDatasets: SavedDatasetMeta[];
   datasetLoading: boolean;
   datasetError: string | null;
   step: 1 | 2;
@@ -229,8 +243,12 @@ interface SchedulerState {
   preview: { proposal: ActionProposal } | null;
 
   // Actions
+  initDataset: () => Promise<void>;
   loadDefaultDataset: () => Promise<void>;
   setCustomDataset: (ds: ParsedDataset) => void;
+  switchSavedDataset: (id: string) => Promise<void>;
+  removeSavedDataset: (id: string) => Promise<void>;
+  updateDatasetThemeColor: (hex: string) => void;
   setStep: (step: 1 | 2) => void;
   toggleTheme: () => void;
   showToast: (message: string, canUndo?: boolean, action?: ToastState['action']) => void;
@@ -398,8 +416,10 @@ export const useSchedulerStore = create<SchedulerState>()(
         bookmarks: [],
         theme: 'light',
         searchLimit: DEFAULT_SEARCH_LIMIT,
+        activeDatasetId: 'hust-default',
 
         dataset: null,
+        savedDatasets: [],
         datasetLoading: true,
         datasetError: null,
         step: 1,
@@ -427,12 +447,47 @@ export const useSchedulerStore = create<SchedulerState>()(
           },
         ],
 
+        initDataset: async () => {
+          set({ datasetLoading: true, datasetError: null });
+          const savedList = await listSavedDatasets();
+          set({ savedDatasets: savedList });
+
+          const activeId = get().activeDatasetId;
+          if (activeId && activeId !== 'hust-default') {
+            const stored = await loadDatasetFromDb(activeId);
+            if (stored) {
+              const validSelected = get().selectedCourses.filter((code) => Boolean(stored.courses[code]));
+              const nextLabs = get().includeLabCourses.filter(
+                (c) => validSelected.includes(c) && Boolean(stored.courses[c]?.hasLabTrack)
+              );
+              set({
+                dataset: stored,
+                datasetLoading: false,
+                selectedCourses: validSelected,
+                includeLabCourses: nextLabs,
+              });
+              scheduleSolve(10);
+              return;
+            }
+          }
+          await get().loadDefaultDataset();
+        },
+
         loadDefaultDataset: async () => {
           set({ datasetLoading: true, datasetError: null });
           try {
             const res = await fetch('./data/hust-20242.json');
             if (!res.ok) throw new Error(`HTTP ${res.status}`);
-            const ds = (await res.json()) as ParsedDataset;
+            const rawDs = (await res.json()) as ParsedDataset;
+            const ds: ParsedDataset = {
+              ...rawDs,
+              id: 'hust-default',
+              schoolId: rawDs.schoolId || 'hust',
+              schoolName: rawDs.schoolName || 'ĐH Bách khoa Hà Nội',
+              schoolShortName: rawDs.schoolShortName || 'HUST',
+              periodSystem: rawDs.periodSystem || 'shift-split',
+              scheduleMeta: HUST_SCHEDULE_META,
+            };
             const currentSelected = get().selectedCourses.filter((code) => Boolean(ds.courses[code]));
             const nextSelected = currentSelected.length > 0 ? currentSelected : DEMO_COURSE_CODES.filter((c) => Boolean(ds.courses[c]));
             const existingLabs = get().includeLabCourses.filter(
@@ -449,6 +504,7 @@ export const useSchedulerStore = create<SchedulerState>()(
                 );
             set({
               dataset: ds,
+              activeDatasetId: 'hust-default',
               datasetLoading: false,
               selectedCourses: nextSelected,
               includeLabCourses: nextLabs,
@@ -464,20 +520,95 @@ export const useSchedulerStore = create<SchedulerState>()(
         },
 
         setCustomDataset: (ds) => {
-          const validSelected = get().selectedCourses.filter((code) => Boolean(ds.courses[code]));
+          const id = ds.id || `ds-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`;
+          const enriched: ParsedDataset = { ...ds, id };
+          const validSelected = get().selectedCourses.filter((code) => Boolean(enriched.courses[code]));
+          const prevC = get().constraints;
           set({
-            dataset: ds,
+            dataset: enriched,
+            activeDatasetId: id,
             datasetError: null,
             selectedCourses: validSelected,
             pinnedClasses: {},
             excludedClasses: [],
-            includeLabCourses: validSelected.filter((c) => Boolean(ds.courses[c]?.hasLabTrack)),
+            includeLabCourses: validSelected.filter((c) => Boolean(enriched.courses[c]?.hasLabTrack)),
             labAutoDefaultApplied: true,
             currentIdx: 0,
-            constraints: { ...get().constraints, programs: [], wave: 'ALL' },
+            step: validSelected.length > 0 ? get().step : 1,
+            constraints: {
+              ...prevC,
+              programs: [],
+              wave: 'ALL',
+              hideFreshman: enriched.cohortMax ? prevC.hideFreshman : false,
+            },
           });
-          get().showToast(`Đã nạp ${ds.title} (${ds.courseList.length} môn).`);
+          const label = enriched.schoolShortName || enriched.schoolName || enriched.title;
+          get().showToast(`Đã nạp ${label} · ${enriched.courseList.length} môn.`);
+          void saveDatasetToDb(enriched).then(async () => {
+            const list = await listSavedDatasets();
+            set({ savedDatasets: list });
+          });
           scheduleSolve(10);
+        },
+
+        switchSavedDataset: async (id) => {
+          if (id === 'hust-default') {
+            await get().loadDefaultDataset();
+            get().showToast('Đã chuyển về HUST · Kỳ 20242.');
+            return;
+          }
+          set({ datasetLoading: true, datasetError: null });
+          const ds = await loadDatasetFromDb(id);
+          if (!ds) {
+            set({ datasetLoading: false });
+            get().showToast('Không tìm thấy dữ liệu đã lưu này.');
+            return;
+          }
+          const validSelected = get().selectedCourses.filter((code) => Boolean(ds.courses[code]));
+          const prevC = get().constraints;
+          set({
+            dataset: ds,
+            activeDatasetId: id,
+            datasetLoading: false,
+            selectedCourses: validSelected,
+            pinnedClasses: {},
+            excludedClasses: [],
+            includeLabCourses: validSelected.filter((c) => Boolean(ds.courses[c]?.hasLabTrack)),
+            currentIdx: 0,
+            step: validSelected.length > 0 ? get().step : 1,
+            constraints: {
+              ...prevC,
+              programs: [],
+              wave: 'ALL',
+              hideFreshman: ds.cohortMax ? prevC.hideFreshman : false,
+            },
+          });
+          const label = ds.schoolShortName || ds.schoolName || ds.title;
+          get().showToast(`Đã chuyển sang ${label} (${ds.courseList.length} môn).`);
+          scheduleSolve(10);
+        },
+
+        removeSavedDataset: async (id) => {
+          await deleteDatasetFromDb(id);
+          const list = await listSavedDatasets();
+          set({ savedDatasets: list });
+          if (get().activeDatasetId === id) {
+            await get().loadDefaultDataset();
+          }
+          get().showToast('Đã xóa bộ dữ liệu đã lưu.');
+        },
+
+        updateDatasetThemeColor: (hex) => {
+          const ds = get().dataset;
+          if (!ds) return;
+          const updated: ParsedDataset = { ...ds, themeColor: hex };
+          set({ dataset: updated });
+          if (updated.id && updated.id !== 'hust-default') {
+            void saveDatasetToDb(updated).then(async () => {
+              const list = await listSavedDatasets();
+              set({ savedDatasets: list });
+            });
+          }
         },
 
         setStep: (step) => {
@@ -591,7 +722,14 @@ export const useSchedulerStore = create<SchedulerState>()(
         loadDemoCourses: () => {
           const ds = get().dataset;
           if (!ds) return;
-          const valid = DEMO_COURSE_CODES.filter((c) => Boolean(ds.courses[c]));
+          let valid = DEMO_COURSE_CODES.filter((c) => Boolean(ds.courses[c]));
+          if (valid.length === 0) {
+            const multiClass = [...ds.courseList]
+              .sort((a, b) => b.mainCount - a.mainCount)
+              .slice(0, 5)
+              .map((c) => c.code);
+            valid = multiClass;
+          }
           set({
             selectedCourses: valid,
             includeLabCourses: valid.filter((c) => Boolean(ds.courses[c]?.hasLabTrack)),
@@ -1140,6 +1278,7 @@ export const useSchedulerStore = create<SchedulerState>()(
             // No time limit: the search runs until every combination is checked or the user's limit is
             // reached, so the same input always gives the same result.
             maxValid: s.searchLimit > 0 ? s.searchLimit : undefined,
+            schoolMeta: getDatasetSchoolMeta(s.dataset),
           };
 
           // An older search still running would block the worker: cancel it.
@@ -1772,6 +1911,7 @@ export const useSchedulerStore = create<SchedulerState>()(
         bookmarks: s.bookmarks,
         theme: s.theme,
         searchLimit: s.searchLimit,
+        activeDatasetId: s.activeDatasetId,
       }),
     }
   )

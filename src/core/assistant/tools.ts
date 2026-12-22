@@ -6,6 +6,7 @@ import type {
   ParsedDataset,
   RankedSchedule,
   ScheduleUnit,
+  SchoolScheduleMeta,
   SortCriterionKey,
   SortWeights,
   TimeMatrix,
@@ -15,6 +16,7 @@ import { findReplacements, solveSchedules } from '../solver/solverEngine';
 import { runSimulation } from '../solver/simulationClient';
 import { diagnose, type Issue } from './diagnostics';
 import { sessionSlots } from '../timeSlots';
+import { HUST_SCHEDULE_META, getDatasetSchoolMeta } from '../schoolMeta';
 
 export type StoreOp =
   | { kind: 'pin'; courseCode: string; classId: string }
@@ -98,7 +100,8 @@ export function buildDiffLines(
   base: RankedSchedule,
   next: RankedSchedule,
   changed: Array<{ from: ScheduleUnit; to: ScheduleUnit }>,
-  issueKind?: Issue['kind']
+  issueKind?: Issue['kind'],
+  schoolMeta: SchoolScheduleMeta = HUST_SCHEDULE_META
 ): string[] {
   const lines: string[] = [];
   const bm = base.metrics;
@@ -112,10 +115,14 @@ export function buildDiffLines(
     }
   }
   if (issueKind === 'kip1' && nm.kip1Count < bm.kip1Count) {
-    lines.push(nm.kip1Count === 0 ? 'Bỏ hết buổi kíp 1' : `Giảm kíp 1: ${bm.kip1Count} → ${nm.kip1Count} buổi`);
+    lines.push(
+      nm.kip1Count === 0
+        ? `Bỏ hết buổi ${schoolMeta.earlySlotLabel}`
+        : `Giảm ${schoolMeta.earlySlotLabel}: ${bm.kip1Count} → ${nm.kip1Count} buổi`
+    );
   }
   if (issueKind === 'tightLunch' && bm.hasLunchIssue && !nm.hasLunchIssue) {
-    lines.push('Đã đủ nghỉ trưa (≥ 40 phút)');
+    lines.push(`Đã đủ nghỉ trưa (≥ ${schoolMeta.lunchMinGapMin} phút)`);
   }
   if (issueKind === 'lateEnd' && nm.latestEndMin < bm.latestEndMin) {
     lines.push(`Về sớm hơn: ${formatMinutes(bm.latestEndMin)} → ${formatMinutes(nm.latestEndMin)}`);
@@ -151,7 +158,12 @@ export function buildDiffLines(
   return lines;
 }
 
-function issueResolved(kind: Issue['kind'], base: RankedSchedule, candidate: RankedSchedule): boolean {
+function issueResolved(
+  kind: Issue['kind'],
+  base: RankedSchedule,
+  candidate: RankedSchedule,
+  schoolMeta: SchoolScheduleMeta = HUST_SCHEDULE_META
+): boolean {
   const bm = base.metrics;
   const cm = candidate.metrics;
   switch (kind) {
@@ -162,7 +174,7 @@ function issueResolved(kind: Issue['kind'], base: RankedSchedule, candidate: Ran
     case 'tightLunch':
       return !cm.hasLunchIssue;
     case 'lateEnd':
-      return cm.latestEndMin < bm.latestEndMin && cm.latestEndMin <= 1050;
+      return cm.latestEndMin < bm.latestEndMin && cm.latestEndMin <= schoolMeta.afternoonEndMin;
     case 'longGap':
       return cm.totalGapMin < bm.totalGapMin;
     case 'marathon':
@@ -172,16 +184,20 @@ function issueResolved(kind: Issue['kind'], base: RankedSchedule, candidate: Ran
   }
 }
 
-function unitsContributingToIssue(base: RankedSchedule, issue: Issue): ScheduleUnit[] {
+function unitsContributingToIssue(
+  base: RankedSchedule,
+  issue: Issue,
+  schoolMeta: SchoolScheduleMeta = HUST_SCHEDULE_META
+): ScheduleUnit[] {
   switch (issue.kind) {
     case 'orphanDay': {
       const daySet = new Set(issue.days);
       return base.units.filter((u) => u.sessions.some((s) => daySet.has(s.day)));
     }
     case 'kip1':
-      return base.units.filter((u) => u.sessions.some((s) => s.startMin <= 420));
+      return base.units.filter((u) => u.sessions.some((s) => s.startMin <= schoolMeta.earlyCutoffMin));
     case 'lateEnd':
-      return base.units.filter((u) => u.sessions.some((s) => s.endMin > 1050));
+      return base.units.filter((u) => u.sessions.some((s) => s.endMin > schoolMeta.afternoonEndMin));
     default:
       return base.units.slice();
   }
@@ -193,7 +209,8 @@ function makeProposal(
   indexLabel: string,
   issueKind?: Issue['kind'],
   approximate = false,
-  extraOps: StoreOp[] = []
+  extraOps: StoreOp[] = [],
+  schoolMeta: SchoolScheduleMeta = HUST_SCHEDULE_META
 ): ActionProposal {
   const changed = getChangedUnits(base, next);
   const changedCourses = Array.from(new Set(changed.map((c) => c.to.courseCode)));
@@ -212,7 +229,7 @@ function makeProposal(
   return {
     id: `${next.id}-${indexLabel}`,
     title,
-    diffLines: buildDiffLines(base, next, changed, issueKind),
+    diffLines: buildDiffLines(base, next, changed, issueKind, schoolMeta),
     schedule: next,
     changedCourses,
     apply,
@@ -237,12 +254,13 @@ export async function fixIssue(issue: Issue, ctx: ToolContext): Promise<ToolResu
     return { proposals: [], summary: 'Chưa có lịch nào đang mở để sửa.' };
   }
 
+  const meta = getDatasetSchoolMeta(ctx.dataset);
   const proposals: ActionProposal[] = [];
   const seenIds = new Set<string>([base.id]);
   const courseInfos = getCourseInfos(ctx);
 
   // Strategy 1: minimal 1-course swap
-  const candidates = unitsContributingToIssue(base, issue);
+  const candidates = unitsContributingToIssue(base, issue, meta);
   const swapMatches: RankedSchedule[] = [];
   for (const targetUnit of candidates) {
     const info = ctx.dataset.courses[targetUnit.courseCode];
@@ -259,11 +277,12 @@ export async function fixIssue(issue: Issue, ctx: ToolContext): Promise<ToolResu
       sortMode: 'weights',
       weights: ctx.weights,
       priority: ['fewDays', 'sleepIn', 'minGaps'],
+      schoolMeta: meta,
     });
     for (const o of options) {
       if (!o.fits || !o.schedule) continue;
       if (seenIds.has(o.schedule.id)) continue;
-      if (issueResolved(issue.kind, base, o.schedule)) {
+      if (issueResolved(issue.kind, base, o.schedule, meta)) {
         swapMatches.push(o.schedule);
         seenIds.add(o.schedule.id);
       }
@@ -271,7 +290,7 @@ export async function fixIssue(issue: Issue, ctx: ToolContext): Promise<ToolResu
   }
   swapMatches.sort((a, b) => b.score - a.score);
   for (const s of swapMatches.slice(0, 2)) {
-    proposals.push(makeProposal(base, s, `Cách ${proposals.length + 1}`, issue.kind, false));
+    proposals.push(makeProposal(base, s, `Cách ${proposals.length + 1}`, issue.kind, false, [], meta));
   }
 
   // Strategy 1.5: instant scan of the existing Top-K pool
@@ -279,7 +298,7 @@ export async function fixIssue(issue: Issue, ctx: ToolContext): Promise<ToolResu
     const poolMatches: RankedSchedule[] = [];
     for (const cand of ctx.existingResults) {
       if (seenIds.has(cand.id)) continue;
-      if (issueResolved(issue.kind, base, cand)) {
+      if (issueResolved(issue.kind, base, cand, meta)) {
         poolMatches.push(cand);
         seenIds.add(cand.id);
       }
@@ -288,7 +307,7 @@ export async function fixIssue(issue: Issue, ctx: ToolContext): Promise<ToolResu
       (a, b) => getChangedUnits(base, a).length - getChangedUnits(base, b).length || b.score - a.score
     );
     for (const cand of poolMatches.slice(0, 3)) {
-      proposals.push(makeProposal(base, cand, `Cách ${proposals.length + 1}`, issue.kind, false));
+      proposals.push(makeProposal(base, cand, `Cách ${proposals.length + 1}`, issue.kind, false, [], meta));
     }
   }
 
@@ -306,13 +325,13 @@ export async function fixIssue(issue: Issue, ctx: ToolContext): Promise<ToolResu
     nextConstraints.noOrphanDay = true;
     extraOps.push({ kind: 'updateConstraints', patch: { noOrphanDay: true } });
   } else if (issue.kind === 'kip1') {
-    // Only exclude true kíp 1 classes (startMin <= 420 / 06:45), NOT 08:00/08:25 classes.
-    const nextMinStart = Math.max(nextConstraints.minStartMin || 0, 421);
+    // Only exclude this school's first early slot classes, not later morning classes.
+    const nextMinStart = Math.max(nextConstraints.minStartMin || 0, meta.earlyCutoffMin + 1);
     nextConstraints.minStartMin = nextMinStart;
     extraOps.push({ kind: 'updateConstraints', patch: { minStartMin: nextMinStart } });
   } else if (issue.kind === 'lateEnd') {
-    nextConstraints.maxEndMin = 1050;
-    extraOps.push({ kind: 'updateConstraints', patch: { maxEndMin: 1050 } });
+    nextConstraints.maxEndMin = meta.afternoonEndMin;
+    extraOps.push({ kind: 'updateConstraints', patch: { maxEndMin: meta.afternoonEndMin } });
   } else if (issue.kind === 'tightLunch') {
     nextConstraints.requireLunchBreak = true;
     extraOps.push({ kind: 'updateConstraints', patch: { requireLunchBreak: true } });
@@ -340,12 +359,13 @@ export async function fixIssue(issue: Issue, ctx: ToolContext): Promise<ToolResu
     priority: ['fewDays', 'sleepIn', 'minGaps'],
     topK: 10,
     timeLimitMs: 1500,
+    schoolMeta: meta,
   });
 
   if (simOut.results.length > 0) {
     for (const cand of simOut.results) {
       if (seenIds.has(cand.id)) continue;
-      if (!issueResolved(issue.kind, base, cand)) continue;
+      if (!issueResolved(issue.kind, base, cand, meta)) continue;
       seenIds.add(cand.id);
       const changedCount = getChangedUnits(base, cand).length;
       const keepOnly = changedCount > 0;
@@ -356,7 +376,8 @@ export async function fixIssue(issue: Issue, ctx: ToolContext): Promise<ToolResu
           `Cách ${proposals.length + 1}`,
           issue.kind,
           simOut.capped,
-          keepOnly ? [] : extraOps
+          keepOnly ? [] : extraOps,
+          meta
         )
       );
       if (proposals.length >= 4) break;
@@ -392,6 +413,7 @@ export async function fixIssue(issue: Issue, ctx: ToolContext): Promise<ToolResu
     topK: 1,
     maxValid: 1,
     timeLimitMs: 600,
+    schoolMeta: meta,
   });
 
   const hasOriginalBlock = Object.values(ctx.constraints.timeMatrix || {}).some((v) => v === 'block');
@@ -457,6 +479,7 @@ export async function swapCourse(courseCode: string, want: SwapWant, ctx: ToolCo
     }
   }
 
+  const meta = getDatasetSchoolMeta(ctx.dataset);
   const keptUnits = base.units.filter((u) => u.unitId !== target.unitId);
   const options = findReplacements({
     courseInfo: info,
@@ -469,6 +492,7 @@ export async function swapCourse(courseCode: string, want: SwapWant, ctx: ToolCo
     sortMode: 'weights',
     weights: ctx.weights,
     priority: ['fewDays', 'sleepIn', 'minGaps'],
+    schoolMeta: meta,
   });
 
   const matching = options.filter((o) => {
@@ -484,7 +508,7 @@ export async function swapCourse(courseCode: string, want: SwapWant, ctx: ToolCo
     const anyForCourse = info.mainUnits.some((u) => {
       if (u.unitId === target.unitId) return false;
       return u.sessions.every((s) =>
-        sessionSlots(s).every((k) => tempMatrix[`${s.day}-${k}`] !== 'block')
+        sessionSlots(s, meta.slotRanges).every((k) => tempMatrix[`${s.day}-${k}`] !== 'block')
       );
     });
     return {
@@ -497,7 +521,7 @@ export async function swapCourse(courseCode: string, want: SwapWant, ctx: ToolCo
   }
 
   const proposals = matching.slice(0, 3).map((o, idx) =>
-    makeProposal(base, o.schedule!, `Cách ${idx + 1} · Đổi ${courseCode}`, undefined, false)
+    makeProposal(base, o.schedule!, `Cách ${idx + 1} · Đổi ${courseCode}`, undefined, false, [], meta)
   );
 
   return {
@@ -569,6 +593,7 @@ function describeStoreOp(op: StoreOp): string {
  * Dry-run a plan of StoreOps. If 0 schedules exist, tries dropping each op one by one to show tradeoffs.
  */
 export async function simulatePlan(ops: StoreOp[], ctx: ToolContext): Promise<ToolResult> {
+  const meta = getDatasetSchoolMeta(ctx.dataset);
   const courseInfos = getCourseInfos(ctx);
   const { constraints, weights } = applyStoreOpsToState(ctx.constraints, ctx.weights, ops);
 
@@ -583,12 +608,13 @@ export async function simulatePlan(ops: StoreOp[], ctx: ToolContext): Promise<To
     priority: ['fewDays', 'sleepIn', 'minGaps'],
     topK: 5,
     timeLimitMs: 1500,
+    schoolMeta: meta,
   });
 
   if (out.results.length > 0) {
     const base = ctx.currentSchedule;
     const proposals = base
-      ? out.results.slice(0, 3).map((s, i) => makeProposal(base, s, `Phương án ${i + 1}`, undefined, out.capped, ops))
+      ? out.results.slice(0, 3).map((s, i) => makeProposal(base, s, `Phương án ${i + 1}`, undefined, out.capped, ops, meta))
       : [];
     return {
       proposals,
@@ -613,6 +639,7 @@ export async function simulatePlan(ops: StoreOp[], ctx: ToolContext): Promise<To
       topK: 5,
       maxValid: 50,
       timeLimitMs: 300,
+      schoolMeta: meta,
     });
     if (testOut.totalFound > 0) {
       tradeoffs.push({
@@ -700,6 +727,7 @@ export async function refineProposal(
         }
       }
 
+      const meta = getDatasetSchoolMeta(ctx.dataset);
       // First try exact replacement on proposal keeping everything else
       const keptOther = proposal.schedule.units.filter((u) => u.unitId !== targetUnit.unitId);
       const reps = findReplacements({
@@ -713,12 +741,13 @@ export async function refineProposal(
         sortMode: 'weights',
         weights: nextWeights,
         priority: ['fewDays', 'sleepIn', 'minGaps'],
+        schoolMeta: meta,
       }).filter((o) => o.fits && o.schedule);
 
       if (reps.length > 0) {
         const base = ctx.currentSchedule || proposal.schedule;
         const proposals = reps.slice(0, 3).map((o, idx) =>
-          makeProposal(base, o.schedule!, `Cách ${idx + 1}`, undefined, false)
+          makeProposal(base, o.schedule!, `Cách ${idx + 1}`, undefined, false, [], meta)
         );
         return {
           proposals,
@@ -739,16 +768,17 @@ export async function refineProposal(
         priority: ['fewDays', 'sleepIn', 'minGaps'],
         topK: 20,
         timeLimitMs: 1500,
+        schoolMeta: meta,
       });
       const filtered = simOut.results.filter((sched) => {
         const u = sched.units.find((x) => x.courseCode === swapCourseCode);
         if (!u) return false;
-        return u.sessions.every((s) => sessionSlots(s).every((k) => tempMat[`${s.day}-${k}`] !== 'block'));
+        return u.sessions.every((s) => sessionSlots(s, meta.slotRanges).every((k) => tempMat[`${s.day}-${k}`] !== 'block'));
       });
       if (filtered.length > 0) {
         const base = ctx.currentSchedule || proposal.schedule;
         const proposals = filtered.slice(0, 3).map((s, idx) =>
-          makeProposal(base, s, `Cách ${idx + 1}`, undefined, simOut.capped)
+          makeProposal(base, s, `Cách ${idx + 1}`, undefined, simOut.capped, [], meta)
         );
         return {
           proposals,
@@ -760,6 +790,7 @@ export async function refineProposal(
     }
   }
 
+  const meta = getDatasetSchoolMeta(ctx.dataset);
   const out = await runSimulation({
     courseInfos,
     includeLabCourses: ctx.includeLabCourses,
@@ -771,6 +802,7 @@ export async function refineProposal(
     priority: ['fewDays', 'sleepIn', 'minGaps'],
     topK: 5,
     timeLimitMs: 1500,
+    schoolMeta: meta,
   });
 
   if (out.results.length === 0) {
@@ -783,7 +815,7 @@ export async function refineProposal(
 
   const base = ctx.currentSchedule || proposal.schedule;
   const proposals = out.results.slice(0, 3).map((s, idx) =>
-    makeProposal(base, s, `Cách ${idx + 1}`, undefined, out.capped)
+    makeProposal(base, s, `Cách ${idx + 1}`, undefined, out.capped, [], meta)
   );
   return {
     proposals,

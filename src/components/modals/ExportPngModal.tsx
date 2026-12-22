@@ -1,6 +1,8 @@
 import { useRef, useState } from 'react';
 import { useSchedulerStore } from '../../store/useSchedulerStore';
 import { exportScheduleToPng } from '../../core/export/pngExporter';
+import { getSchoolTheme } from '../../core/theme/schoolThemes';
+import { getDatasetSchoolMeta } from '../../core/schoolMeta';
 import { useEscapeKey } from '../useEscapeKey';
 
 interface ExportPngModalProps {
@@ -32,6 +34,10 @@ export function ExportPngModal({ open, onClose }: ExportPngModalProps) {
     if (!schedule) return;
     setExporting(true);
     try {
+      const schoolTheme = getSchoolTheme(dataset?.schoolId, dataset?.themeColor);
+      const schoolMeta = getDatasetSchoolMeta(dataset);
+      const shortName = dataset?.schoolShortName || schoolTheme.shortName;
+      const suffix = dataset?.semester ? `Kỳ ${dataset.semester}` : dataset?.title || '';
       await exportScheduleToPng(schedule, {
         theme,
         ratio,
@@ -39,7 +45,9 @@ export function ExportPngModal({ open, onClose }: ExportPngModalProps) {
         showWeeks,
         showClassId,
         customBgDataUrl: customBg,
-        title: dataset?.semester ? `Thời khóa biểu HUST · Kỳ ${dataset.semester}` : 'Thời khóa biểu HUST',
+        title: suffix ? `Thời khóa biểu ${shortName} · ${suffix}` : `Thời khóa biểu ${shortName}`,
+        brandColor: schoolTheme.light.brand,
+        lunchWindow: schoolMeta.lunchWindow,
       });
       showToast('Đã tải ảnh thời khóa biểu PNG.');
       onClose();

@@ -1,6 +1,7 @@
-import { useState } from 'react';
+import { useMemo, useState } from 'react';
 import { useSchedulerStore } from '../store/useSchedulerStore';
-import { SORT_CRITERIA, analyzeSchedule } from '../core/scoring/scoreEngine';
+import { analyzeSchedule, getSortCriteria } from '../core/scoring/scoreEngine';
+import { getDatasetSchoolMeta } from '../core/schoolMeta';
 import { hasSoftMatrixCells } from '../core/timeSlots';
 import { formatClassIds, type CopyFormat } from '../core/export/copyClassIds';
 
@@ -10,6 +11,7 @@ interface InsightsDrawerProps {
 }
 
 export function InsightsDrawer({ onOpenTuneWeights, onFixIssueKind }: InsightsDrawerProps) {
+  const dataset = useSchedulerStore((s) => s.dataset);
   const results = useSchedulerStore((s) => s.results);
   const currentIdx = useSchedulerStore((s) => s.currentIdx);
   const weights = useSchedulerStore((s) => s.weights);
@@ -17,12 +19,15 @@ export function InsightsDrawer({ onOpenTuneWeights, onFixIssueKind }: InsightsDr
   const showToast = useSchedulerStore((s) => s.showToast);
   const [copyFmt, setCopyFmt] = useState<CopyFormat>('comma');
 
+  const schoolMeta = useMemo(() => getDatasetSchoolMeta(dataset), [dataset]);
+  const sortCriteria = useMemo(() => getSortCriteria(schoolMeta), [schoolMeta]);
+
   const schedule = results[currentIdx];
   if (!schedule) {
     return <p className="text-[var(--muted-foreground)]">Chưa có phương án để phân tích.</p>;
   }
 
-  const { pros, warnings } = analyzeSchedule(schedule);
+  const { pros, warnings } = analyzeSchedule(schedule, schoolMeta);
   const maxP = Math.max(8, ...Object.values(schedule.metrics.dailyPeriods));
   const copyText = formatClassIds(schedule, copyFmt);
 
@@ -87,8 +92,8 @@ export function InsightsDrawer({ onOpenTuneWeights, onFixIssueKind }: InsightsDr
         </div>
         {(() => {
           const hasSoftMat = hasSoftMatrixCells(constraints.timeMatrix);
-          const sumW = SORT_CRITERIA.reduce((acc, c) => acc + Math.max(0, Number(weights[c.key] || 0)), 0);
-          const losses = SORT_CRITERIA.map((c) => {
+          const sumW = sortCriteria.reduce((acc, c) => acc + Math.max(0, Number(weights[c.key] || 0)), 0);
+          const losses = sortCriteria.map((c) => {
             const w = Math.max(0, Number(weights[c.key] || 0));
             const val = schedule.breakdown[c.key] ?? 50;
             const lost = sumW > 0 ? (w * (100 - val)) / sumW : 0;
@@ -102,7 +107,7 @@ export function InsightsDrawer({ onOpenTuneWeights, onFixIssueKind }: InsightsDr
             })
             .sort((a, b) => b.lost - a.lost);
 
-          const ignored = SORT_CRITERIA.filter((c) => Number(weights[c.key] || 0) === 0);
+          const ignored = sortCriteria.filter((c) => Number(weights[c.key] || 0) === 0);
           const fixable = new Set(['noOrphanDays', 'sleepIn', 'minGaps', 'finishEarly', 'lunchBreak', 'noMarathon', 'timeMatrix']);
 
           return (

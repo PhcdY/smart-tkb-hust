@@ -3,6 +3,7 @@ import { AlertTriangle, ArrowRight, Check, ChevronDown } from 'lucide-react';
 import { useSchedulerStore } from '../store/useSchedulerStore';
 import { findReplacements, type ReplacementOption } from '../core/solver/solverEngine';
 import { formatMinutes } from '../core/parser/weekTimeParser';
+import { getDatasetSchoolMeta } from '../core/schoolMeta';
 import type { ScheduleUnit } from '../core/types';
 import { dayLong } from './uiHelpers';
 
@@ -69,10 +70,11 @@ export function ReplaceClassDrawer({ fullUnit, scheduleUnits, baseScore, baseDay
       sortMode,
       weights,
       priority,
+      schoolMeta: getDatasetSchoolMeta(dataset),
     });
     // keptUnits is derived from keptIds
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [courseInfo, fullUnit, keptIds, complete, excludedClasses, constraints, sortMode, weights, priority]);
+  }, [courseInfo, fullUnit, keptIds, complete, excludedClasses, constraints, sortMode, weights, priority, dataset]);
 
   const fitting = options.filter((o) => o.fits);
   const sameTime = fitting.filter((o) => o.sameTime);

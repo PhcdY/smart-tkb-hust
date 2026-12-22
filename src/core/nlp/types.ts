@@ -1,4 +1,4 @@
-import type { CourseInfo, HardConstraints, MatrixCell, SortCriterionKey, TimeMatrix } from '../types';
+import type { CourseInfo, HardConstraints, MatrixCell, SchoolScheduleMeta, SortCriterionKey, TimeMatrix } from '../types';
 import type { ActionProposal, SwapWant } from '../assistant/tools';
 
 export type ChatOp =
@@ -66,4 +66,5 @@ export interface ParseOptions {
   context: DialogueContext;
   hasZeroResults?: boolean;
   timeMatrixDraft?: TimeMatrix;
+  schoolMeta?: SchoolScheduleMeta;
 }

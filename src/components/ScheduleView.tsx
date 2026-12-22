@@ -17,7 +17,8 @@ import { useSchedulerStore } from '../store/useSchedulerStore';
 import { formatMinutes } from '../core/parser/weekTimeParser';
 import { formatClassIds } from '../core/export/copyClassIds';
 import { downloadIcsFile } from '../core/export/icsExporter';
-import { SORT_CRITERIA, SORT_PRESETS, levelOf } from '../core/scoring/scoreEngine';
+import { SORT_PRESETS, getSortCriteria, levelOf } from '../core/scoring/scoreEngine';
+import { getDatasetSchoolMeta } from '../core/schoolMeta';
 import type { RankedSchedule, ScheduleUnit, Session } from '../core/types';
 import { BlockPopover, type SelectedBlock } from './BlockPopover';
 import { SearchCoverage, SearchLimitSelect, SearchProgress } from './SearchStatus';
@@ -49,8 +50,6 @@ interface ScheduleViewProps {
 }
 
 const HOUR_PX = 64;
-const LUNCH_START = 705; // 11:45
-const LUNCH_END = 750; // 12:30
 const PAGE_SIZE = 12;
 const POPOVER_W = 288;
 const POPOVER_H = 330;
@@ -183,9 +182,13 @@ export function ScheduleView({
     () => new Set(preview ? preview.proposal.changedCourses : []),
     [preview]
   );
+  const schoolMeta = useMemo(() => getDatasetSchoolMeta(dataset), [dataset]);
+  const sortCriteria = useMemo(() => getSortCriteria(schoolMeta), [schoolMeta]);
+  const lunchStart = schoolMeta.lunchWindow[0];
+  const lunchEnd = schoolMeta.lunchWindow[1];
   const issues = useMemo(
-    () => diagnose(currentSchedule, constraints, weights),
-    [currentSchedule, constraints, weights]
+    () => diagnose(currentSchedule, constraints, weights, schoolMeta),
+    [currentSchedule, constraints, weights, schoolMeta]
   );
   const best = results[0];
   const isBookmarked = currentSchedule ? bookmarks.some((b) => b.id === currentSchedule.id) : false;
@@ -193,11 +196,11 @@ export function ScheduleView({
 
   const allPresets = [...SORT_PRESETS, ...customPresets];
   const exactPreset = allPresets.find((p) =>
-    SORT_CRITERIA.every((c) => levelOf(weights[c.key] ?? 0) === levelOf(p.weights[c.key] ?? 0))
+    sortCriteria.every((c) => levelOf(weights[c.key] ?? 0) === levelOf(p.weights[c.key] ?? 0))
   );
   const activePreset = exactPreset || (sortMode === 'presets' ? allPresets.find((p) => p.id === activePresetId) : undefined);
   const sortLabel = exactPreset ? exactPreset.label : activePreset ? `Tùy chỉnh (từ ${activePreset.label})` : 'Tùy chỉnh';
-  const topChips = SORT_CRITERIA.map((c) => ({ c, lvl: levelOf(weights[c.key] ?? 0) }))
+  const topChips = sortCriteria.map((c) => ({ c, lvl: levelOf(weights[c.key] ?? 0) }))
     .filter((x) => x.lvl >= 65 && x.c.key !== 'timeMatrix')
     .sort((a, b) => b.lvl - a.lvl)
     .slice(0, 3);
@@ -411,7 +414,7 @@ export function ScheduleView({
                   <span className="text-[var(--primary)] tracking-tighter" aria-hidden="true">
                     {lvl === 100 ? '●●●' : '●●'}
                   </span>
-                  {c.label.replace(' (06:45)', '').replace(' lên trường', '')}
+                  {c.label.replace(/\s*\(\d{2}:\d{2}\)/, '').replace(' lên trường', '')}
                 </span>
               ))}
             </div>
@@ -506,7 +509,11 @@ export function ScheduleView({
               <li>
                 <b className="text-[var(--foreground)] font-medium">Đi học {m.days} ngày</b> ({freeDaysLabel(currentSchedule)})
               </li>
-              <li>{m.kip1Count > 0 ? `${m.kip1Count} buổi học kíp 1 (06:45)` : 'Không học kíp 1'}</li>
+              <li>
+                {m.kip1Count > 0
+                  ? `${m.kip1Count} buổi học ${schoolMeta.earlySlotLabel} (${formatMinutes(schoolMeta.earlyStartMin)})`
+                  : `Không học ${schoolMeta.earlySlotLabel}`}
+              </li>
               <li className={m.hasLunchIssue ? 'text-[var(--warning)]' : ''}>{m.hasLunchIssue ? 'Sát giờ nghỉ trưa' : 'Đủ giờ nghỉ trưa'}</li>
               {m.orphanDays.length > 0 && (
                 <li className="text-[var(--warning)] font-medium">
@@ -570,7 +577,8 @@ export function ScheduleView({
                     role="menuitem"
                     onClick={() => {
                       setExportOpen(false);
-                      downloadIcsFile(currentSchedule, dataset?.semester || 'HUST');
+                      const icsLabel = `${dataset?.schoolShortName || 'TKB'} ${dataset?.semester || dataset?.title || ''}`.trim();
+                      downloadIcsFile(currentSchedule, icsLabel);
                       showToast('Đã tải file .ics — mở bằng Google Calendar hoặc Lịch trên điện thoại.');
                     }}
                     className="w-full text-left px-3 py-2.5 rounded-lg hover:bg-[var(--secondary)] cursor-pointer flex items-center gap-3"
@@ -650,9 +658,9 @@ export function ScheduleView({
             <div ref={calBodyRef} className="relative flex" style={{ height: gridHeight }}>
               <div
                 className="absolute z-[5] left-14 right-0 bg-[var(--lunch)] text-[var(--lunch-foreground)] text-xs font-medium flex items-center justify-center pointer-events-none"
-                style={{ top: toTop(LUNCH_START), height: toTop(LUNCH_END) - toTop(LUNCH_START) }}
+                style={{ top: toTop(lunchStart), height: Math.max(16, toTop(lunchEnd) - toTop(lunchStart)) }}
               >
-                Nghỉ trưa 11:45 – 12:30
+                Nghỉ trưa {formatMinutes(lunchStart)} – {formatMinutes(lunchEnd)}
               </div>
 
               <div aria-hidden="true" className="relative w-14 shrink-0 text-xs text-[var(--muted-foreground)] tabular-nums">

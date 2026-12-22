@@ -14,6 +14,7 @@ import { Toast } from './components/Toast';
 import { ReplaceClassDrawer } from './components/ReplaceClassDrawer';
 import type { RankedSchedule, ScheduleUnit } from './core/types';
 import { criterionToIssueKind, diagnose, type Issue } from './core/assistant/diagnostics';
+import { applySchoolThemeToDocument } from './core/theme/schoolThemes';
 
 // The Excel parser (xlsx) is large and only needed when uploading, so load it on demand.
 const UploadExcelModal = lazy(() =>
@@ -29,7 +30,7 @@ type DrawerState =
   | null;
 
 export default function App() {
-  const loadDefaultDataset = useSchedulerStore((s) => s.loadDefaultDataset);
+  const initDataset = useSchedulerStore((s) => s.initDataset);
   const dataset = useSchedulerStore((s) => s.dataset);
   const step = useSchedulerStore((s) => s.step);
   const theme = useSchedulerStore((s) => s.theme);
@@ -46,12 +47,19 @@ export default function App() {
   const [chatInput, setChatInput] = useState('');
 
   useEffect(() => {
-    loadDefaultDataset();
-  }, [loadDefaultDataset]);
+    void initDataset();
+  }, [initDataset]);
 
   useEffect(() => {
     document.documentElement.classList.toggle('dark', theme === 'dark');
-  }, [theme]);
+    applySchoolThemeToDocument(
+      dataset?.schoolId,
+      theme,
+      dataset?.themeColor,
+      dataset?.schoolShortName,
+      dataset?.schoolName
+    );
+  }, [dataset?.schoolId, dataset?.themeColor, dataset?.schoolShortName, dataset?.schoolName, theme]);
 
   const currentSchedule = results[currentIdx];
 
@@ -105,7 +113,10 @@ export default function App() {
       />
 
       {step === 1 ? (
-        <SetupView onOpenCourseDetail={(code) => setDrawer({ type: 'course', code })} />
+        <SetupView
+          onOpenCourseDetail={(code) => setDrawer({ type: 'course', code })}
+          onOpenUpload={() => setUploadOpen(true)}
+        />
       ) : (
         <ScheduleView
           onOpenInsights={() => setDrawer({ type: 'insights' })}

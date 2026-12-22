@@ -12,7 +12,7 @@ function detectTargetKinds(normClause: string): Set<TargetKind> {
       break;
     }
   }
-  if (/\bkip\s*[1-5]\b|\bk[1-5]\b/.test(normClause)) kinds.add('slot');
+  if (/\b(?:kip|ca|slot)\s*[1-5]\b|\bk[1-5]\b/.test(normClause)) kinds.add('slot');
   if (/\b(?:sang|chieu|toi)\b/.test(normClause)) kinds.add('shift');
   if (/\b(?:mon|lop|[a-z]{2,4}\d{4})\b/.test(normClause)) kinds.add('course');
   return kinds;

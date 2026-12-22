@@ -1,21 +1,27 @@
-import { useState } from 'react';
+import { useMemo, useState } from 'react';
 import { Check, ChevronDown, X } from 'lucide-react';
 import { useSchedulerStore } from '../store/useSchedulerStore';
 import {
-  SORT_CRITERIA,
   SORT_PRESETS,
   WEIGHT_LEVELS,
+  getSortCriteria,
   levelOf,
   type SortCriterionDef,
 } from '../core/scoring/scoreEngine';
+import { getDatasetSchoolMeta } from '../core/schoolMeta';
 import { hasSoftMatrixCells } from '../core/timeSlots';
 import type { SortCriterionKey } from '../core/types';
 
-function weightsMatch(a: Record<SortCriterionKey, number>, b: Record<SortCriterionKey, number>): boolean {
-  return SORT_CRITERIA.every((c) => levelOf(a[c.key] ?? 0) === levelOf(b[c.key] ?? 0));
+function weightsMatch(
+  criteria: SortCriterionDef[],
+  a: Record<SortCriterionKey, number>,
+  b: Record<SortCriterionKey, number>
+): boolean {
+  return criteria.every((c) => levelOf(a[c.key] ?? 0) === levelOf(b[c.key] ?? 0));
 }
 
 export function PreferencesPanelBody() {
+  const dataset = useSchedulerStore((s) => s.dataset);
   const results = useSchedulerStore((s) => s.results);
   const currentIdx = useSchedulerStore((s) => s.currentIdx);
   const constraints = useSchedulerStore((s) => s.constraints);
@@ -27,20 +33,21 @@ export function PreferencesPanelBody() {
   const deleteCustomPreset = useSchedulerStore((s) => s.deleteCustomPreset);
   const setStep = useSchedulerStore((s) => s.setStep);
 
+  const sortCriteria = useMemo(() => getSortCriteria(getDatasetSchoolMeta(dataset)), [dataset]);
   const currentSchedule = results[currentIdx] || null;
   const allPresets = [...SORT_PRESETS, ...customPresets];
-  const exactPreset = allPresets.find((p) => weightsMatch(weights, p.weights)) || null;
+  const exactPreset = allPresets.find((p) => weightsMatch(sortCriteria, weights, p.weights)) || null;
   const basePreset = activePresetId ? allPresets.find((p) => p.id === activePresetId) : null;
 
   const hasFriends = constraints.friendClassIds.length > 0;
   const hasSoftMatrix = hasSoftMatrixCells(constraints.timeMatrix);
 
-  const otherCriteria = SORT_CRITERIA.filter((c) => c.group === 'other' && (c.key !== 'friendMatch' || hasFriends));
+  const otherCriteria = sortCriteria.filter((c) => c.group === 'other' && (c.key !== 'friendMatch' || hasFriends));
   const otherHasImportant = otherCriteria.some((c) => levelOf(weights[c.key] ?? 0) >= 65);
   const [otherOpen, setOtherOpen] = useState(otherHasImportant);
 
-  const timeCriteria = SORT_CRITERIA.filter((c) => c.group === 'time');
-  const healthCriteria = SORT_CRITERIA.filter((c) => c.group === 'health');
+  const timeCriteria = sortCriteria.filter((c) => c.group === 'time');
+  const healthCriteria = sortCriteria.filter((c) => c.group === 'health');
 
   const renderRow = (c: SortCriterionDef) => {
     const currentLevel = levelOf(weights[c.key] ?? 0);

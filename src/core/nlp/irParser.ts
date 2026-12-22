@@ -1,4 +1,4 @@
-import type { MatrixCell, TimeMatrix } from '../types';
+import type { MatrixCell, SchoolScheduleMeta, TimeMatrix } from '../types';
 import { formatMinutes } from '../parser/weekTimeParser';
 import {
   ALL_DAYS,
@@ -26,11 +26,19 @@ function extractDays(normClause: string): number[] {
 
 function extractSlots(normClause: string): number[] {
   const slots = new Set<number>();
-  const kipMatches = normClause.matchAll(/\b(?:kip|k)\s*([1-5])\b/g);
+  const kipMatches = normClause.matchAll(/\b(?:kip|k|ca|slot)\s*([1-5])\b/g);
   for (const m of kipMatches) slots.add(Number(m[1]));
+  if (/\bsang\s*1\b/.test(normClause)) slots.add(1);
+  if (/\bsang\s*2\b/.test(normClause)) slots.add(2);
+  if (/\bchieu\s*1\b/.test(normClause)) slots.add(3);
+  if (/\bchieu\s*2\b/.test(normClause)) slots.add(4);
 
-  if (/\bsang\b/.test(normClause)) for (const s of SHIFT_SLOTS.sang) slots.add(s);
-  if (/\bchieu\b/.test(normClause)) for (const s of SHIFT_SLOTS.chieu) slots.add(s);
+  if (/\bsang\b/.test(normClause) && !/\bsang\s*[12]\b/.test(normClause)) {
+    for (const s of SHIFT_SLOTS.sang) slots.add(s);
+  }
+  if (/\bchieu\b/.test(normClause) && !/\bchieu\s*[12]\b/.test(normClause)) {
+    for (const s of SHIFT_SLOTS.chieu) slots.add(s);
+  }
   if (/\b(?:buoi\s+toi|ca\s+toi|gio\s+toi|hoc\s+toi|nghi\s+toi|ban\s+toi|ranh\s+toi|ne\s+toi|tranh\s+toi|chieu\s+toi|toi\s+(?:t[2-7]|thu\s*[2-7]))\b/.test(normClause)) {
     for (const s of SHIFT_SLOTS.toi) slots.add(s);
   }
@@ -42,12 +50,14 @@ function fmtDaysShort(days: number[]): string {
   return days.map((d) => `T${d}`).join(', ');
 }
 
-function fmtSlotsShort(slots: number[]): string {
+function fmtSlotsShort(slots: number[], schoolMeta?: SchoolScheduleMeta): string {
   if (slots.length === 5) return 'cả ngày';
   if (slots.length === 2 && slots[0] === 1 && slots[1] === 2) return 'sáng';
   if (slots.length === 3 && slots[0] === 3 && slots[1] === 4 && slots[2] === 5) return 'chiều';
-  if (slots.length === 1 && slots[0] === 5) return 'tối';
-  return slots.map((s) => (s === 5 ? 'Tối' : `K${s}`)).join(', ');
+  if (slots.length === 1 && slots[0] === 5) return schoolMeta?.slotNames[5] || 'tối';
+  return slots
+    .map((s) => (schoolMeta?.slotNames[s] ? schoolMeta.slotNames[s] : s === 5 ? 'Tối' : `K${s}`))
+    .join(', ');
 }
 
 function extractClassId(normClause: string): string | null {
@@ -67,7 +77,7 @@ function detectSwapWant(normClause: string): SwapWant {
   const want: SwapWant = {};
   if (/\bsang\b/.test(normClause)) want.shift = 'morning';
   else if (/\bchieu\b/.test(normClause)) want.shift = 'afternoon';
-  if (/\b(?:kip\s*1|k\s*1|sang\s+som)\b/.test(normClause) && VERB_GROUPS.AVOID.test(normClause)) {
+  if (/\b(?:kip\s*1|k\s*1|ca\s*1|slot\s*1|sang\s*1|ca\s+dau|sang\s+som)\b/.test(normClause) && VERB_GROUPS.AVOID.test(normClause)) {
     want.avoidKip1 = true;
   }
   if (VERB_GROUPS.AVOID.test(normClause) || VERB_GROUPS.BLOCK.test(normClause)) {
@@ -460,7 +470,8 @@ export function parseVietnamese(rawText: string, opts: ParseOptions): ParseResul
     if (!clauseMatched && !hasSpecificDay && ((hasAvoid && !hasHardBlock) || /\b(?:kho\s+day\s+som|ngai\s+day\s+som|khong\s+day\s+som)\b/.test(t))) {
       for (const wk of WEIGHT_KEYWORDS) {
         if (wk.regex.test(t)) {
-          pushOp({ kind: 'weight', key: wk.key, level: 100 }, wk.label);
+          const label = wk.key === 'sleepIn' && opts.schoolMeta ? `Né ${opts.schoolMeta.earlySlotLabel}` : wk.label;
+          pushOp({ kind: 'weight', key: wk.key, level: 100 }, label);
           clauseMatched = true;
           break;
         }
@@ -485,8 +496,9 @@ export function parseVietnamese(rawText: string, opts: ParseOptions): ParseResul
         explicitAction === null &&
         /\b(?:hoc\s+chieu|ranh\s+sang|ve\s+som|hoc\s+sang|ranh\s+chieu)\b/.test(t);
 
-      // Skip soft "ne kip 1" already handled above
-      const isSoftSkip = explicitAction === -1 && days.length === 0 && /\bkip\s*1\b/.test(t);
+      // Skip soft "ne kip 1" / "ne ca 1" / "ne slot 1" / "ne sang 1" already handled above
+      const isSoftSkip =
+        explicitAction === -1 && days.length === 0 && /\b(?:kip\s*1|ca\s*1|slot\s*1|sang\s*1|ca\s+dau)\b/.test(t);
 
       if (hasTimeTarget && !isShiftPreset && !isSoftSkip) {
         let action: MatrixCell | 0 | null = explicitAction;
@@ -563,7 +575,8 @@ export function parseVietnamese(rawText: string, opts: ParseOptions): ParseResul
     if (!clauseMatched) {
       for (const wk of WEIGHT_KEYWORDS) {
         if (wk.regex.test(t)) {
-          pushOp({ kind: 'weight', key: wk.key, level: 100 }, wk.label);
+          const label = wk.key === 'sleepIn' && opts.schoolMeta ? `Né ${opts.schoolMeta.earlySlotLabel}` : wk.label;
+          pushOp({ kind: 'weight', key: wk.key, level: 100 }, label);
           clauseMatched = true;
           break;
         }
@@ -611,14 +624,14 @@ export function parseVietnamese(rawText: string, opts: ParseOptions): ParseResul
       }
       const groups: string[] = [];
       for (const [d, sl] of Array.from(byDay.entries()).sort((a, b) => a[0] - b[0])) {
-        groups.push(`T${d} (${fmtSlotsShort(sl.sort((a, b) => a - b))})`);
+        groups.push(`T${d} (${fmtSlotsShort(sl.sort((a, b) => a - b), opts.schoolMeta)})`);
       }
       if (groups.length === 6) {
         const firstSlots = Array.from(byDay.values())[0].sort((a, b) => a - b);
         const allSame = Array.from(byDay.values()).every(
           (sl) => sl.length === firstSlots.length && sl.sort((a, b) => a - b).every((v, i) => v === firstSlots[i])
         );
-        if (allSame) return `${prefix} ${fmtSlotsShort(firstSlots)} T2–T7`;
+        if (allSame) return `${prefix} ${fmtSlotsShort(firstSlots, opts.schoolMeta)} T2–T7`;
       }
       return `${prefix} ${groups.slice(0, 3).join(', ')}${groups.length > 3 ? ` +${groups.length - 3}` : ''}`;
     };

@@ -1,5 +1,6 @@
 import { useSchedulerStore } from '../../store/useSchedulerStore';
 import { formatMinutes } from '../../core/parser/weekTimeParser';
+import { getDatasetSchoolMeta } from '../../core/schoolMeta';
 import { useEscapeKey } from '../useEscapeKey';
 
 interface CompareModalProps {
@@ -8,9 +9,11 @@ interface CompareModalProps {
 }
 
 export function CompareModal({ open, onClose }: CompareModalProps) {
+  const dataset = useSchedulerStore((s) => s.dataset);
   const bookmarks = useSchedulerStore((s) => s.bookmarks);
   const viewBookmark = useSchedulerStore((s) => s.viewBookmark);
   const removeBookmark = useSchedulerStore((s) => s.removeBookmark);
+  const schoolMeta = getDatasetSchoolMeta(dataset);
 
   useEscapeKey(open, onClose);
 
@@ -74,7 +77,7 @@ export function CompareModal({ open, onClose }: CompareModalProps) {
                   ))}
                 </tr>
                 <tr>
-                  <td className="py-2.5 pr-3 text-[var(--muted-foreground)]">Số buổi kíp 1</td>
+                  <td className="py-2.5 pr-3 text-[var(--muted-foreground)]">Số buổi {schoolMeta.earlySlotLabel}</td>
                   {bookmarks.map((bm) => (
                     <td key={bm.id} className="py-2.5 px-3">
                       {bm.schedule.metrics.kip1Count} buổi

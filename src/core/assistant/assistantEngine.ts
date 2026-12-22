@@ -3,6 +3,8 @@ import { parseVietnamese } from '../nlp/irParser';
 import type { ChatOp, DialogueContext, ParseResult } from '../nlp/types';
 import { fixIssue, refineProposal, swapCourse, type ActionProposal, type ToolContext, type ToolResult } from './tools';
 import { diagnose } from './diagnostics';
+import { getDatasetSchoolMeta } from '../schoolMeta';
+import { formatMinutes } from '../parser/weekTimeParser';
 
 const MISSES_STORAGE_KEY = 'smart-tkb-nlp-misses';
 const MAX_MISSES = 50;
@@ -73,11 +75,13 @@ export async function runAssistantCommand(input: AssistantRunInput): Promise<Ass
     .map((code) => input.dataset.courses[code])
     .filter((c): c is CourseInfo => Boolean(c));
 
+  const schoolMeta = getDatasetSchoolMeta(input.dataset);
   const parse = parseVietnamese(input.text, {
     courses,
     constraints: input.constraints,
     context: input.context,
     hasZeroResults: input.totalFound === 0 && input.selectedCourses.length > 0,
+    schoolMeta,
   });
 
   if (parse.clarify) {
@@ -102,7 +106,7 @@ export async function runAssistantCommand(input: AssistantRunInput): Promise<Ass
     return {
       parse,
       directOps: [],
-      reply: `Mình chưa hiểu phần: ${missText}. Bạn thử gõ: "nghỉ thứ 6", "đi học 3 ngày và về trước 5h30", hoặc "có 1 buổi bị lẻ xử lý sao".`,
+      reply: `Mình chưa hiểu phần: ${missText}. Bạn thử gõ: "nghỉ thứ 6", "đi học 3 ngày và về trước ${formatMinutes(schoolMeta.afternoonEndMin)}", hoặc "có 1 buổi bị lẻ xử lý sao".`,
     };
   }
 
@@ -144,7 +148,7 @@ export async function runAssistantCommand(input: AssistantRunInput): Promise<Ass
           : `Hiện vẫn tìm được ${input.totalFound.toLocaleString('vi-VN')} lịch hợp lệ.`,
     };
   } else if (firstTool.tool === 'fixIssue') {
-    const issues = diagnose(input.currentSchedule, input.constraints, input.weights);
+    const issues = diagnose(input.currentSchedule, input.constraints, input.weights, schoolMeta);
     const targetKind = firstTool.args?.issueKind || 'orphanDay';
     const matched = issues.find((i) => i.kind === targetKind);
     if (!matched) {

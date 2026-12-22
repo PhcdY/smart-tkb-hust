@@ -13,12 +13,20 @@ interface SlotDef {
   group: 'am' | 'pm' | 'ev';
 }
 
-const SLOTS: SlotDef[] = [
+const HUST_SLOTS: SlotDef[] = [
   { id: 1, shortLabel: 'K1', timeLabel: '06:45', group: 'am' },
   { id: 2, shortLabel: 'K2', timeLabel: '09:20', group: 'am' },
   { id: 3, shortLabel: 'K3', timeLabel: '12:30', group: 'pm' },
   { id: 4, shortLabel: 'K4', timeLabel: '15:05', group: 'pm' },
   { id: 5, shortLabel: 'Tối', timeLabel: '17:45', group: 'ev' },
+];
+
+const GENERIC_SLOTS: SlotDef[] = [
+  { id: 1, shortLabel: 'Sáng 1', timeLabel: '07:00', group: 'am' },
+  { id: 2, shortLabel: 'Sáng 2', timeLabel: '09:30', group: 'am' },
+  { id: 3, shortLabel: 'Chiều 1', timeLabel: '13:00', group: 'pm' },
+  { id: 4, shortLabel: 'Chiều 2', timeLabel: '15:30', group: 'pm' },
+  { id: 5, shortLabel: 'Tối', timeLabel: '18:00', group: 'ev' },
 ];
 
 const BRUSHES: Array<{ value: Brush; label: string; shortLabel: string }> = [
@@ -57,9 +65,17 @@ function applyKeys(base: TimeMatrix, keys: string[], value: Brush): TimeMatrix {
 }
 
 export function TimeMatrixGrid() {
+  const dataset = useSchedulerStore((s) => s.dataset);
   const timeMatrix = useSchedulerStore((s) => s.constraints.timeMatrix);
   const updateTimeMatrix = useSchedulerStore((s) => s.updateTimeMatrix);
   const clearTimeMatrix = useSchedulerStore((s) => s.clearTimeMatrix);
+
+  const SLOTS: SlotDef[] =
+    dataset?.slotLabels && dataset.slotLabels.length === 5
+      ? dataset.slotLabels
+      : !dataset || dataset.schoolId === 'hust'
+        ? HUST_SLOTS
+        : GENERIC_SLOTS;
 
   const [brush, setBrush] = useState<Brush>('block');
   const dragRef = useRef<{ active: boolean; targetValue: Brush; matrix: TimeMatrix; pushedUndo: boolean }>({

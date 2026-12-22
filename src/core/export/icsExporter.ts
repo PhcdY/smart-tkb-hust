@@ -20,9 +20,9 @@ function formatIcsDateTime(date: Date, minutesFromMidnight: number): string {
   return `${date.getFullYear()}${pad(date.getMonth() + 1)}${pad(date.getDate())}T${pad(h)}${pad(m)}00`;
 }
 
-function nextDateForDay(base: Date, hustDay: number): Date {
-  // JS getDay(): 0=Sun, 1=Mon..6=Sat; hustDay: 2=Mon..7=Sat, 8=Sun
-  const targetJsDay = hustDay === 8 ? 0 : hustDay - 1;
+function nextDateForDay(base: Date, vnDay: number): Date {
+  // JS getDay(): 0=Sun, 1=Mon..6=Sat; vnDay: 2=Mon..7=Sat, 8=Sun
+  const targetJsDay = vnDay === 8 ? 0 : vnDay - 1;
   const d = new Date(base.getFullYear(), base.getMonth(), base.getDate());
   const diff = (targetJsDay - d.getDay() + 7) % 7;
   d.setDate(d.getDate() + diff);
@@ -35,13 +35,13 @@ function escapeIcsText(s: string): string {
 
 export function generateIcsContent(
   schedule: RankedSchedule,
-  semesterLabel = 'HUST',
+  semesterLabel = 'TKB',
   startDate: Date = new Date()
 ): string {
   const lines: string[] = [
     'BEGIN:VCALENDAR',
     'VERSION:2.0',
-    'PRODID:-//Smart TKB HUST//VN',
+    'PRODID:-//Smart TKB//VN',
     'CALSCALE:GREGORIAN',
     'METHOD:PUBLISH',
     `X-WR-CALNAME:${escapeIcsText(`TKB ${semesterLabel}`)}`,
@@ -68,7 +68,7 @@ export function generateIcsContent(
 
       lines.push(
         'BEGIN:VEVENT',
-        `UID:tkb-${unit.unitId}-${eventIdx}@smart-tkb-hust`,
+        `UID:tkb-${unit.unitId}-${eventIdx}@smart-tkb`,
         `DTSTAMP:${stamp}`,
         `DTSTART;TZID=Asia/Ho_Chi_Minh:${dtStart}`,
         `DTEND;TZID=Asia/Ho_Chi_Minh:${dtEnd}`,
@@ -85,7 +85,7 @@ export function generateIcsContent(
   return lines.join('\r\n');
 }
 
-export function downloadIcsFile(schedule: RankedSchedule, semesterLabel = 'HUST'): void {
+export function downloadIcsFile(schedule: RankedSchedule, semesterLabel = 'TKB'): void {
   const content = generateIcsContent(schedule, semesterLabel);
   const blob = new Blob([content], { type: 'text/calendar;charset=utf-8' });
   const url = URL.createObjectURL(blob);

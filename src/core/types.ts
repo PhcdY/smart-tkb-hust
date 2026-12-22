@@ -1,5 +1,49 @@
 export type Shift = 'morning' | 'afternoon' | 'evening';
 
+export type PeriodSystem = 'shift-split' | 'continuous' | 'slot';
+
+export interface SlotLabelDef {
+  id: number;
+  shortLabel: string;
+  timeLabel: string;
+  group: 'am' | 'pm' | 'ev';
+}
+
+export interface SchoolScheduleMeta {
+  earlySlotLabel: string;
+  earlyStartMin: number;
+  earlyCutoffMin: number;
+  secondMorningStartMin: number;
+  afternoonStartMin: number;
+  afternoonEndMin: number;
+  lunchWindow: [number, number];
+  lunchMinGapMin: number;
+  lunchCrossBounds: [number, number, number, number];
+  slotRanges: Record<number, [number, number]>;
+  slotNames: Record<number, string>;
+}
+
+export interface PeriodScheduleConfig {
+  system: PeriodSystem;
+  periods: Record<number, [number, number]>;
+  afternoonPeriods?: Record<number, [number, number]>;
+  eveningStartMin?: number;
+  slotDurationMin?: number;
+  slots?: Record<number, [number, number]>;
+}
+
+export interface ParseDiagnostics {
+  totalRows: number;
+  parsedCourses: number;
+  parsedUnits: number;
+  parsedSessions: number;
+  skippedCancelled: number;
+  skippedNoSchedule: number;
+  skippedMissingKey: number;
+  skippedBadTime: number;
+  sampleErrors: Array<{ row: number; reason: string; preview: string }>;
+}
+
 export interface Session {
   day: number; // 2 (Mon) .. 7 (Sat), 8 (Sun)
   startMin: number; // minutes from 00:00
@@ -56,7 +100,15 @@ export interface CourseIndexItem {
 }
 
 export interface ParsedDataset {
+  id?: string;
   schoolId: string;
+  schoolName?: string;
+  schoolShortName?: string;
+  themeColor?: string;
+  sourceFileName?: string;
+  periodSystem?: PeriodSystem;
+  slotLabels?: SlotLabelDef[];
+  scheduleMeta?: SchoolScheduleMeta;
   title: string;
   semester: string;
   cohortMax: number | null;
@@ -71,14 +123,23 @@ export interface ColumnMapping {
   courseName: string;
   classId: string;
   linkedClassId: string;
+  group: string;
+  subGroup: string;
   classType: string;
   day: string;
   timeRange: string;
+  scheduleText: string;
   startPeriod: string;
   endPeriod: string;
+  periodCount: string;
   shift: string;
   room: string;
+  building: string;
+  targetAudience: string;
   weeks: string;
+  startDate: string;
+  endDate: string;
+  weekStep: string;
   lecturer: string;
   credits: string;
   enrolled: string;
@@ -240,6 +301,8 @@ export interface SolverInput {
   maxValid?: number;
   /** Optional early stop, only used internally by the conflict explainer. */
   timeLimitMs?: number;
+  /** Optional per-school schedule metadata (defaults to HUST when omitted). */
+  schoolMeta?: SchoolScheduleMeta;
 }
 
 export interface SolverProgress {

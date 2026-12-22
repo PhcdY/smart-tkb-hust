@@ -1,5 +1,6 @@
-import type { HardConstraints, RankedSchedule, SortCriterionKey, SortWeights } from '../types';
+import type { HardConstraints, RankedSchedule, SchoolScheduleMeta, SortCriterionKey, SortWeights } from '../types';
 import { formatMinutes } from '../parser/weekTimeParser';
+import { HUST_SCHEDULE_META } from '../schoolMeta';
 
 export type IssueKind =
   | 'orphanDay'
@@ -67,7 +68,8 @@ export function criterionToIssueKind(key: string): IssueKind | null {
 export function diagnose(
   schedule: RankedSchedule | null | undefined,
   _constraints: HardConstraints,
-  weights: SortWeights
+  weights: SortWeights,
+  schoolMeta: SchoolScheduleMeta = HUST_SCHEDULE_META
 ): Issue[] {
   if (!schedule) return [];
   const m = schedule.metrics;
@@ -90,18 +92,16 @@ export function diagnose(
     });
   }
 
-  // Kíp 1 (06:45)
+  // Early morning class (per-school first slot)
   if ((weights.sleepIn ?? 0) > 0 && m.kip1Count > 0) {
-    const kip1Days = Array.from(
-      new Set(
-        schedule.units.flatMap((u) => u.sessions.filter((s) => s.startMin <= 420).map((s) => s.day))
-      )
-    ).sort((a, b) => a - b);
+    const earlySessions = schedule.units.flatMap((u) => u.sessions.filter((s) => s.startMin <= schoolMeta.earlyCutoffMin));
+    const kip1Days = Array.from(new Set(earlySessions.map((s) => s.day))).sort((a, b) => a - b);
+    const earliestMin = earlySessions.length > 0 ? Math.min(...earlySessions.map((s) => s.startMin)) : schoolMeta.earlyStartMin;
     issues.push({
       kind: 'kip1',
       days: kip1Days,
-      title: `${m.kip1Count} buổi kíp 1 (${fmtDays(kip1Days)})`,
-      detail: 'Phải vào lớp lúc 06:45.',
+      title: `${m.kip1Count} buổi ${schoolMeta.earlySlotLabel} (${fmtDays(kip1Days)})`,
+      detail: `Phải vào lớp lúc ${formatMinutes(earliestMin)}.`,
       severity: m.kip1Count >= 2 ? 'warn' : 'info',
     });
   }
@@ -122,22 +122,23 @@ export function diagnose(
     issues.push({
       kind: 'tightLunch',
       days: [],
-      title: 'Sát giờ nghỉ trưa (< 40 phút)',
+      title: `Sát giờ nghỉ trưa (< ${schoolMeta.lunchMinGapMin} phút)`,
       detail: 'Có ngày ca sáng và ca chiều kẹp sát giờ ăn trưa.',
       severity: 'warn',
     });
   }
 
-  // Late end (> 17:30)
-  if ((weights.finishEarly ?? 0) > 0 && m.latestEndMin > 1050) {
+  // Late end (> school's official afternoon end)
+  if ((weights.finishEarly ?? 0) > 0 && m.latestEndMin > schoolMeta.afternoonEndMin) {
     const lateDays = Array.from(
-      new Set(schedule.units.flatMap((u) => u.sessions.filter((s) => s.endMin > 1050).map((s) => s.day)))
+      new Set(schedule.units.flatMap((u) => u.sessions.filter((s) => s.endMin > schoolMeta.afternoonEndMin).map((s) => s.day)))
     ).sort((a, b) => a - b);
+    const afEndStr = formatMinutes(schoolMeta.afternoonEndMin);
     issues.push({
       kind: 'lateEnd',
       days: lateDays,
       title: `Về muộn nhất ${formatMinutes(m.latestEndMin)}`,
-      detail: `Có buổi học sau 17:30 (${fmtDays(lateDays)}).`,
+      detail: `Có buổi học sau ${afEndStr} (${fmtDays(lateDays)}).`,
       severity: 'info',
     });
   }

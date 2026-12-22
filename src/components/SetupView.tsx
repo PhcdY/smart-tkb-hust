@@ -1,14 +1,18 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
-import { AlertTriangle, ArrowRight, BookOpen, CheckCircle2, ChevronDown, Loader2, Search, X } from 'lucide-react';
+import { AlertTriangle, ArrowRight, BookOpen, CheckCircle2, ChevronDown, Eye, EyeOff, ListFilter, Loader2, Pin, PinOff, Search, X } from 'lucide-react';
 import { useSchedulerStore } from '../store/useSchedulerStore';
 import { normalizeVi, formatMinutes } from '../core/parser/weekTimeParser';
-import { courseColor, formatCount, freeDaysLabel, scoreTone } from './uiHelpers';
+import { getSchoolTheme } from '../core/theme/schoolThemes';
+import { getDatasetSchoolMeta } from '../core/schoolMeta';
+import { courseColor, dayShort, formatCount, freeDaysLabel, scoreTone } from './uiHelpers';
 import { SearchCoverage, SearchLimitSelect, SearchProgress } from './SearchStatus';
 import { AdjustmentsBar } from './AdjustmentsBar';
 import { TimeMatrixGrid } from './TimeMatrixGrid';
+import { CourseCatalogModal } from './modals/CourseCatalogModal';
 
 interface SetupViewProps {
   onOpenCourseDetail: (code: string) => void;
+  onOpenUpload: () => void;
 }
 
 const MAX_CREDITS = 24;
@@ -18,7 +22,7 @@ function isTypingTarget(el: EventTarget | null): boolean {
   return el.isContentEditable || ['INPUT', 'TEXTAREA', 'SELECT'].includes(el.tagName);
 }
 
-export function SetupView({ onOpenCourseDetail }: SetupViewProps) {
+export function SetupView({ onOpenCourseDetail, onOpenUpload }: SetupViewProps) {
   const dataset = useSchedulerStore((s) => s.dataset);
   const datasetLoading = useSchedulerStore((s) => s.datasetLoading);
   const datasetError = useSchedulerStore((s) => s.datasetError);
@@ -40,6 +44,10 @@ export function SetupView({ onOpenCourseDetail }: SetupViewProps) {
   const removeCourse = useSchedulerStore((s) => s.removeCourse);
   const loadDemoCourses = useSchedulerStore((s) => s.loadDemoCourses);
   const toggleIncludeLab = useSchedulerStore((s) => s.toggleIncludeLab);
+  const pinClass = useSchedulerStore((s) => s.pinClass);
+  const unpinClass = useSchedulerStore((s) => s.unpinClass);
+  const excludeClass = useSchedulerStore((s) => s.excludeClass);
+  const restoreClass = useSchedulerStore((s) => s.restoreClass);
   const toggleProgram = useSchedulerStore((s) => s.toggleProgram);
   const updateConstraints = useSchedulerStore((s) => s.updateConstraints);
   const applyConflictFix = useSchedulerStore((s) => s.applyConflictFix);
@@ -53,6 +61,10 @@ export function SetupView({ onOpenCourseDetail }: SetupViewProps) {
   const [pasteText, setPasteText] = useState('');
   const [pasteFeedback, setPasteFeedback] = useState('');
   const [advancedOpen, setAdvancedOpen] = useState(false);
+  const [catalogOpen, setCatalogOpen] = useState(false);
+  const [expandedCourses, setExpandedCourses] = useState<Record<string, boolean>>({});
+  const [expandedShift, setExpandedShift] = useState<Record<string, 'all' | 'morning' | 'afternoon'>>({});
+  const [expandedTrack, setExpandedTrack] = useState<Record<string, 'main' | 'lab'>>({});
   const [friendDraft, setFriendDraft] = useState('');
   const [excludeDraft, setExcludeDraft] = useState(constraints.excludeTerms.join(', '));
 
@@ -78,7 +90,46 @@ export function SetupView({ onOpenCourseDetail }: SetupViewProps) {
   }, [dataset, query]);
 
   const totalCredits = selectedCourses.reduce((sum, code) => sum + (dataset?.courses[code]?.credits || 0), 0);
-  const programs = dataset?.programs?.length ? dataset.programs : ['CT CHUẨN', 'ELITECH', 'SIE'];
+  const schoolMeta = useMemo(() => getDatasetSchoolMeta(dataset), [dataset]);
+  const schoolTheme = getSchoolTheme(dataset?.schoolId, dataset?.themeColor);
+  const schoolShort = dataset?.schoolShortName || schoolTheme.shortName;
+  const schoolFull = dataset?.schoolName || schoolTheme.fullName;
+  const programs = dataset?.programs || [];
+  const showPrograms = programs.length > 1 || (programs.length === 1 && programs[0] !== 'CHUNG');
+  const showWaves = (dataset?.waves?.length ?? 0) > 1;
+  const showFreshman = Boolean(dataset?.cohortMax);
+  const sampleCourseA = dataset?.courseList[0];
+  const sampleCourseB = dataset?.courseList[1];
+  const sampleCodes = (dataset?.courseList.slice(0, 3).map((c) => c.code).join(', ')) || '';
+  const { sampleFriendClassId, sampleBuildings } = useMemo(() => {
+    if (!dataset) return { sampleFriendClassId: '', sampleBuildings: '' };
+    let friendId = '';
+    const bldSet = new Set<string>();
+    for (const c of Object.values(dataset.courses)) {
+      for (const u of c.mainUnits) {
+        if (!friendId && u.primaryClassId) friendId = u.primaryClassId;
+        for (const s of u.sessions) {
+          if (s.building && bldSet.size < 2) bldSet.add(s.building);
+        }
+        if (friendId && bldSet.size >= 2) break;
+      }
+      if (friendId && bldSet.size >= 2) break;
+    }
+    return {
+      sampleFriendClassId: friendId,
+      sampleBuildings: Array.from(bldSet).join(', '),
+    };
+  }, [dataset]);
+  const earlyAfternoonEnd = schoolMeta.slotRanges[3]?.[1] ?? 900;
+  const beforeLastEnd = schoolMeta.afternoonEndMin - 1;
+  const atAfternoonEnd = schoolMeta.afternoonEndMin;
+  const minStartPresets = [0, schoolMeta.secondMorningStartMin, schoolMeta.afternoonStartMin];
+  const maxEndPresets = [earlyAfternoonEnd, beforeLastEnd, atAfternoonEnd, 1440];
+  const searchPlaceholder = datasetLoading
+    ? 'Đang tải danh sách môn…'
+    : sampleCourseA
+      ? `Tìm môn theo mã hoặc tên, VD: ${sampleCourseA.code}${sampleCourseB ? `, ${sampleCourseB.name.slice(0, 22)}` : ''}…`
+      : 'Tìm môn theo mã hoặc tên…';
 
   const activeAdvancedCount =
     (constraints.maxPeriodsPerDay < 12 ? 1 : 0) +
@@ -146,6 +197,29 @@ export function SetupView({ onOpenCourseDetail }: SetupViewProps) {
         <p className="mt-1.5 text-[var(--muted-foreground)]">
           Thêm môn và cho biết mong muốn của bạn — hệ thống sẽ tự tìm lịch đẹp nhất.
         </p>
+        {dataset && (
+          <div className="mt-3 inline-flex flex-wrap items-center gap-2 px-3 py-1.5 rounded-full border border-[var(--border)] bg-[var(--card)] text-[13px] shadow-xs">
+            <span
+              className="inline-flex items-center gap-1.5 px-2 py-0.5 rounded-full text-xs font-semibold text-white"
+              style={{ backgroundColor: 'var(--brand)' }}
+            >
+              {schoolShort}
+            </span>
+            <span className="font-medium text-[var(--foreground)]">{schoolFull}</span>
+            <span className="text-[var(--muted-foreground)]">·</span>
+            <span className="text-[var(--muted-foreground)] tabular-nums">
+              {dataset.semester ? `Kỳ ${dataset.semester}` : dataset.title} · {dataset.courseList.length} môn
+            </span>
+            <span className="text-[var(--muted-foreground)]">·</span>
+            <button
+              type="button"
+              onClick={onOpenUpload}
+              className="text-[var(--link)] hover:underline font-medium cursor-pointer"
+            >
+              Đổi trường / Tải file
+            </button>
+          </div>
+        )}
       </div>
 
       {datasetError && (
@@ -195,7 +269,7 @@ export function SetupView({ onOpenCourseDetail }: SetupViewProps) {
                       handleSelectCourse(searchResults[activeDropIdx].code);
                     }
                   }}
-                  placeholder={datasetLoading ? 'Đang tải danh sách môn…' : 'Tìm môn theo mã hoặc tên, VD: MI1121, Giải tích…'}
+                  placeholder={searchPlaceholder}
                   className="flex-1 min-w-0 bg-transparent border-none outline-none text-base text-[var(--foreground)] placeholder:text-[var(--placeholder)]"
                 />
                 <kbd className="hidden sm:inline text-xs text-[var(--muted-foreground)] border border-[var(--border-strong)] rounded-md px-1.5 font-sans">
@@ -229,8 +303,12 @@ export function SetupView({ onOpenCourseDetail }: SetupViewProps) {
                             <span className="truncate">{item.name}</span>
                           </span>
                           <span className="flex items-center gap-2 shrink-0 text-sm text-[var(--muted-foreground)] tabular-nums">
-                            {item.credits} TC · {item.mainCount} lớp{item.hasLabTrack ? ` + ${item.labCount} TN` : ''}
-                            {alreadyAdded && <span className="chip chip-primary">Đã chọn</span>}
+                            {item.credits} TC
+                            <span className={`chip ${item.mainCount <= 2 ? 'chip-warning' : 'chip-neutral'}`}>
+                              {item.mainCount} lớp
+                            </span>
+                            {item.hasLabTrack && <span className="chip chip-primary">+ {item.labCount} TN</span>}
+                            {alreadyAdded && <span className="chip chip-success">Đã chọn</span>}
                           </span>
                         </button>
                       </li>
@@ -242,14 +320,25 @@ export function SetupView({ onOpenCourseDetail }: SetupViewProps) {
 
             <button
               type="button"
+              onClick={() => setCatalogOpen(true)}
+              disabled={!dataset}
+              className="btn btn-secondary h-14 rounded-2xl px-4"
+              title="Xem toàn bộ danh sách môn và số lượng lớp trước khi xếp lịch"
+            >
+              <ListFilter size={18} />
+              <span>Danh sách môn{dataset ? ` (${dataset.courseList.length})` : ''}</span>
+            </button>
+
+            <button
+              type="button"
               onClick={() => {
                 setPasteOpen((v) => !v);
                 setPasteFeedback('');
               }}
               aria-expanded={pasteOpen}
-              className="btn btn-secondary h-14 rounded-2xl px-5"
+              className="btn btn-secondary h-14 rounded-2xl px-4"
             >
-              Dán danh sách mã
+              Dán mã
             </button>
           </div>
 
@@ -265,7 +354,7 @@ export function SetupView({ onOpenCourseDetail }: SetupViewProps) {
                 value={pasteText}
                 onChange={(e) => setPasteText(e.target.value)}
                 className="field h-auto py-2.5"
-                placeholder="MI1121, AC2060, IT3011"
+                placeholder={sampleCodes}
               />
               <div className="flex flex-wrap items-center justify-between gap-2">
                 <span className="text-sm text-[var(--warning)]">{pasteFeedback}</span>
@@ -292,6 +381,53 @@ export function SetupView({ onOpenCourseDetail }: SetupViewProps) {
                 {totalCredits > MAX_CREDITS && <span className="chip chip-warning">Vượt {MAX_CREDITS} TC</span>}
               </span>
             </div>
+
+            {selectedCourses.length > 0 && dataset && !datasetLoading && (() => {
+              let rawTotal = 0;
+              let availTotal = 0;
+              for (const c of selectedCourses) {
+                const inf = dataset.courses[c];
+                const t = inf?.mainUnits.length ?? 0;
+                const rem = courseCandidateCounts[c];
+                rawTotal += t;
+                availTotal += typeof rem === 'number' ? rem : t;
+              }
+              return (
+                <div className="px-5 py-2.5 border-t border-[var(--border)] bg-[var(--background)]/60 flex flex-wrap items-center gap-1.5 text-xs tabular-nums">
+                  <span className="font-semibold text-[var(--foreground)] mr-1">
+                    Tổng số lớp: {availTotal === rawTotal ? `${rawTotal} lớp` : `${availTotal}/${rawTotal} lớp phù hợp`}
+                  </span>
+                  {selectedCourses.map((code) => {
+                    const inf = dataset.courses[code];
+                    const t = inf?.mainUnits.length ?? 0;
+                    const rem = courseCandidateCounts[code];
+                    const av = typeof rem === 'number' ? rem : t;
+                    const isExp = Boolean(expandedCourses[code]);
+                    return (
+                      <button
+                        key={code}
+                        type="button"
+                        onClick={() =>
+                          setExpandedCourses((prev) => ({ ...prev, [code]: !prev[code] }))
+                        }
+                        title={`Bấm để ${isExp ? 'thu gọn' : 'xem'} danh sách ${t} lớp của ${code}`}
+                        className={`chip cursor-pointer transition ${
+                          av === 0
+                            ? 'chip-error'
+                            : isExp
+                              ? 'chip-primary'
+                              : av <= 2
+                                ? 'chip-warning'
+                                : 'chip-neutral hover:border-[var(--primary)]'
+                        }`}
+                      >
+                        {code}: {av === t ? `${t} lớp` : `${av}/${t}`}
+                      </button>
+                    );
+                  })}
+                </div>
+              );
+            })()}
 
             {selectedCourses.length === 0 ? (
               <div className="border-t border-[var(--border)] px-6 py-12 text-center flex flex-col items-center gap-3">
@@ -339,71 +475,219 @@ export function SetupView({ onOpenCourseDetail }: SetupViewProps) {
                         : `Kèm TN (${labTotal} lớp) ✓`
                     : `+ Kèm TN (${labTotal} lớp)`;
 
+                  const isExpanded = Boolean(expandedCourses[code]);
+                  const activeTrack = expandedTrack[code] || 'main';
+                  const activeShift = expandedShift[code] || 'all';
+                  const previewUnits = info
+                    ? (activeTrack === 'lab' ? info.labUnits : info.mainUnits).filter((u) => {
+                        if (activeShift === 'all') return true;
+                        return u.sessions.some((s) => s.shift === activeShift);
+                      })
+                    : [];
+                  const previewPinKey = activeTrack === 'lab' ? `${code}:TN` : code;
+                  const previewPinnedId = pinnedClasses[previewPinKey];
+
                   return (
                     <li
                       key={code}
-                      className={`flex flex-col sm:flex-row sm:items-center gap-3 sm:gap-4 px-4 sm:px-5 py-3.5 sm:py-4 border-t border-[var(--border)] ${zeroLeft ? 'bg-[var(--error-soft)]/60' : ''}`}
+                      className={`border-t border-[var(--border)] ${zeroLeft ? 'bg-[var(--error-soft)]/60' : ''}`}
                       style={{ ['--c' as string]: courseColor(selectedCourses, code) }}
                     >
-                      <div className="flex items-start sm:items-center gap-3 flex-1 min-w-0">
-                        <span aria-hidden="true" className="course-dot w-3 h-3 rounded-full shrink-0 mt-1.5 sm:mt-0" />
-                        <div className="flex-1 min-w-0">
-                          <div className="min-w-0">
-                            <b>{code}</b> <span className="ml-1">{info?.name || (datasetLoading ? 'Đang tải…' : 'Không có trong dữ liệu kỳ này')}</span>
+                      <div className="flex flex-col sm:flex-row sm:items-center gap-3 sm:gap-4 px-4 sm:px-5 py-3.5 sm:py-4">
+                        <div className="flex items-start sm:items-center gap-3 flex-1 min-w-0">
+                          <span aria-hidden="true" className="course-dot w-3 h-3 rounded-full shrink-0 mt-1.5 sm:mt-0" />
+                          <div className="flex-1 min-w-0">
+                            <div className="min-w-0">
+                              <b>{code}</b> <span className="ml-1">{info?.name || (datasetLoading ? 'Đang tải…' : 'Không có trong dữ liệu kỳ này')}</span>
+                            </div>
+                            <div className="mt-1 flex flex-wrap items-center gap-2 text-[13px] text-[var(--muted-foreground)] tabular-nums">
+                              {!datasetLoading && (
+                                <span>
+                                  {info?.credits ?? 0} tín chỉ ·{' '}
+                                  {available === total ? `${total} lớp` : `${available}/${total} lớp phù hợp`}
+                                </span>
+                              )}
+                              {!datasetLoading && status && <span className={`chip ${status.cls}`}>{status.text}</span>}
+                              {hiddenCount > 0 && <span className="chip chip-neutral">Đã ẩn {hiddenCount} lớp</span>}
+                              {!datasetLoading && info?.hasLabTrack && (
+                                <button
+                                  type="button"
+                                  onClick={() => toggleIncludeLab(code)}
+                                  aria-pressed={labIncluded}
+                                  title={
+                                    labIncluded
+                                      ? 'Đang tự động xếp kèm lớp thí nghiệm. Bấm để tắt (nếu đã học hoặc miễn TN).'
+                                      : 'Bấm để tự động xếp kèm lớp thí nghiệm cho môn này.'
+                                  }
+                                  className={`chip cursor-pointer transition ${
+                                    labIncluded
+                                      ? labZeroLeft
+                                        ? 'chip-error'
+                                        : 'chip-primary'
+                                      : 'chip-neutral border border-dashed border-[var(--border-strong)] hover:border-[var(--primary)] hover:text-[var(--primary)]'
+                                  }`}
+                                >
+                                  {labLabel}
+                                </button>
+                              )}
+                            </div>
                           </div>
-                          <div className="mt-1 flex flex-wrap items-center gap-2 text-[13px] text-[var(--muted-foreground)] tabular-nums">
-                            {!datasetLoading && (
-                              <span>
-                                {info?.credits ?? 0} tín chỉ ·{' '}
-                                {available === total ? `${total} lớp` : `${available}/${total} lớp phù hợp`}
-                              </span>
-                            )}
-                            {!datasetLoading && status && <span className={`chip ${status.cls}`}>{status.text}</span>}
-                            {hiddenCount > 0 && <span className="chip chip-neutral">Đã ẩn {hiddenCount} lớp</span>}
-                            {!datasetLoading && info?.hasLabTrack && (
-                              <button
-                                type="button"
-                                onClick={() => toggleIncludeLab(code)}
-                                aria-pressed={labIncluded}
-                                title={
-                                  labIncluded
-                                    ? 'Đang tự động xếp kèm lớp thí nghiệm. Bấm để tắt (nếu đã học hoặc miễn TN).'
-                                    : 'Bấm để tự động xếp kèm lớp thí nghiệm cho môn này.'
-                                }
-                                className={`chip cursor-pointer transition ${
-                                  labIncluded
-                                    ? labZeroLeft
-                                      ? 'chip-error'
-                                      : 'chip-primary'
-                                    : 'chip-neutral border border-dashed border-[var(--border-strong)] hover:border-[var(--primary)] hover:text-[var(--primary)]'
-                                }`}
-                              >
-                                {labLabel}
-                              </button>
+                        </div>
+                        <div className="flex items-center justify-end gap-2 pl-6 sm:pl-0 shrink-0">
+                          {!datasetLoading && info && (
+                            <button
+                              type="button"
+                              onClick={() => setExpandedCourses((prev) => ({ ...prev, [code]: !prev[code] }))}
+                              aria-expanded={isExpanded}
+                              title="Xem nhanh danh sách lớp trước khi xếp lịch"
+                              className={`btn h-9 px-2.5 text-xs shrink-0 ${isExpanded ? 'border border-[var(--primary)] bg-[var(--primary-soft)] text-[var(--primary)] font-medium' : 'btn-ghost text-[var(--muted-foreground)]'}`}
+                            >
+                              <Eye size={15} />
+                              <span className="hidden md:inline">{isExpanded ? 'Ẩn lớp' : `Xem ${total} lớp`}</span>
+                            </button>
+                          )}
+                          <button
+                            type="button"
+                            onClick={() => onOpenCourseDetail(code)}
+                            title={pinnedId ? 'Đổi hoặc bỏ ghim lớp' : 'Đang để hệ thống tự chọn lớp. Bấm để xem và ghim lớp cụ thể.'}
+                            className={`btn shrink-0 ${pinnedId ? 'border border-[var(--primary)] bg-[var(--primary-soft)] text-[var(--primary)]' : 'btn-secondary'}`}
+                          >
+                            {pinnedId ? `Lớp ${pinnedId}` : 'Tự động xếp lớp'}
+                            <ChevronDown size={16} />
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => removeCourse(code)}
+                            aria-label={`Bỏ môn ${code}`}
+                            title="Bỏ môn này"
+                            className="btn btn-ghost btn-icon shrink-0 hover:text-[var(--error)]"
+                          >
+                            <X size={18} />
+                          </button>
+                        </div>
+                      </div>
+
+                      {isExpanded && info && (
+                        <div className="px-4 sm:px-5 pb-4 pt-2 border-t border-[var(--border)] bg-[var(--background)]/60 space-y-2">
+                          <div className="flex flex-wrap items-center justify-between gap-2 text-xs">
+                            <div className="flex items-center gap-2">
+                              {info.hasLabTrack && (
+                                <div className="segmented p-0.5 h-8">
+                                  <button
+                                    type="button"
+                                    aria-pressed={activeTrack === 'main'}
+                                    onClick={() => setExpandedTrack((prev) => ({ ...prev, [code]: 'main' }))}
+                                    className="h-7 px-2.5 text-xs"
+                                  >
+                                    Lớp chính ({info.mainUnits.length})
+                                  </button>
+                                  <button
+                                    type="button"
+                                    aria-pressed={activeTrack === 'lab'}
+                                    onClick={() => setExpandedTrack((prev) => ({ ...prev, [code]: 'lab' }))}
+                                    className="h-7 px-2.5 text-xs"
+                                  >
+                                    TN/TH ({info.labUnits.length})
+                                  </button>
+                                </div>
+                              )}
+                              {((activeTrack === 'lab' ? info.labUnits.length : info.mainUnits.length) > 8) && (
+                                <div className="segmented p-0.5 h-8">
+                                  {([['all', 'Tất cả'], ['morning', 'Sáng'], ['afternoon', 'Chiều']] as const).map(([k, lbl]) => (
+                                    <button
+                                      key={k}
+                                      type="button"
+                                      aria-pressed={activeShift === k}
+                                      onClick={() => setExpandedShift((prev) => ({ ...prev, [code]: k }))}
+                                      className="h-7 px-2 text-xs"
+                                    >
+                                      {lbl}
+                                    </button>
+                                  ))}
+                                </div>
+                              )}
+                            </div>
+                            <span className="text-[var(--muted-foreground)] tabular-nums">
+                              Đang hiện {previewUnits.length} lớp
+                            </span>
+                          </div>
+
+                          <div className="max-h-64 overflow-y-auto rounded-xl border border-[var(--border)] bg-[var(--card)] divide-y divide-[var(--border)] text-xs">
+                            {previewUnits.length === 0 ? (
+                              <div className="px-3 py-4 text-center text-[var(--muted-foreground)]">Không có lớp nào trong buổi này.</div>
+                            ) : (
+                              previewUnits.map((u) => {
+                                const isPinned = previewPinnedId === u.primaryClassId;
+                                const isHidden = excludedClasses.includes(u.primaryClassId);
+                                const isOnline = u.sessions.some((s) => /online|zoom|lms|team/i.test(s.room));
+                                const capText =
+                                  u.maxEnroll > 0
+                                    ? u.enrolled > 0
+                                      ? `${u.enrolled}/${u.maxEnroll}`
+                                      : `Sĩ số ${u.maxEnroll}`
+                                    : '';
+                                return (
+                                  <div
+                                    key={u.unitId}
+                                    className={`px-3 py-2 flex flex-wrap sm:flex-nowrap items-center justify-between gap-2 ${isHidden ? 'opacity-50 line-through' : ''}`}
+                                  >
+                                    <div className="min-w-0 flex-1 space-y-0.5">
+                                      <div className="flex flex-wrap items-center gap-1.5">
+                                        <b className="font-mono text-[var(--foreground)]">{u.primaryClassId}</b>
+                                        {u.linkedClassId && (
+                                          <span className="chip chip-neutral text-[11px] py-0">{u.primaryType}</span>
+                                        )}
+                                        {u.program && u.program !== 'CHUNG' && (
+                                          <span className="chip chip-primary text-[11px] py-0">{u.program}</span>
+                                        )}
+                                        {isOnline && (
+                                          <span className="chip chip-warning text-[11px] py-0">Online</span>
+                                        )}
+                                        {capText && (
+                                          <span className="text-[11px] text-[var(--muted-foreground)] tabular-nums">{capText}</span>
+                                        )}
+                                      </div>
+                                      <div className="text-[var(--muted-foreground)] tabular-nums flex flex-wrap gap-x-2">
+                                        {u.sessions.map((s, si) => (
+                                          <span key={si}>
+                                            {dayShort(s.day)} {formatMinutes(s.startMin)}–{formatMinutes(s.endMin)}
+                                            {s.room ? ` (${s.room})` : ''}
+                                            {s.weeksLabel ? ` · T${s.weeksLabel}` : ''}
+                                          </span>
+                                        ))}
+                                      </div>
+                                      {(u.lecturer || u.note) && (
+                                        <div className="text-[11px] text-[var(--muted-foreground)] line-clamp-1">
+                                          {[u.lecturer, u.note].filter(Boolean).join(' · ')}
+                                        </div>
+                                      )}
+                                    </div>
+                                    <div className="flex items-center gap-1 shrink-0">
+                                      <button
+                                        type="button"
+                                        onClick={() => (isPinned ? unpinClass(previewPinKey) : pinClass(previewPinKey, u.primaryClassId))}
+                                        title={isPinned ? 'Bỏ ghim lớp này' : 'Ghim cố định lớp này'}
+                                        className={`btn h-7 px-2 text-[11px] ${isPinned ? 'border border-[var(--primary)] bg-[var(--primary-soft)] text-[var(--primary)]' : 'btn-ghost'}`}
+                                      >
+                                        {isPinned ? <PinOff size={13} /> : <Pin size={13} />}
+                                        {isPinned ? 'Bỏ ghim' : 'Ghim'}
+                                      </button>
+                                      <button
+                                        type="button"
+                                        onClick={() => (isHidden ? restoreClass(u.primaryClassId) : excludeClass(u.primaryClassId))}
+                                        title={isHidden ? 'Hiện lại lớp này' : 'Ẩn lớp này'}
+                                        className="btn btn-ghost h-7 px-2 text-[11px]"
+                                      >
+                                        {isHidden ? <Eye size={13} /> : <EyeOff size={13} />}
+                                      </button>
+                                    </div>
+                                  </div>
+                                );
+                              })
                             )}
                           </div>
                         </div>
-                      </div>
-                      <div className="flex items-center justify-end gap-2 pl-6 sm:pl-0 shrink-0">
-                        <button
-                          type="button"
-                          onClick={() => onOpenCourseDetail(code)}
-                          title={pinnedId ? 'Đổi hoặc bỏ ghim lớp' : 'Đang để hệ thống tự chọn lớp. Bấm để xem và ghim lớp cụ thể.'}
-                          className={`btn shrink-0 ${pinnedId ? 'border border-[var(--primary)] bg-[var(--primary-soft)] text-[var(--primary)]' : 'btn-secondary'}`}
-                        >
-                          {pinnedId ? `Lớp ${pinnedId}` : 'Tự động xếp lớp'}
-                          <ChevronDown size={16} />
-                        </button>
-                        <button
-                          type="button"
-                          onClick={() => removeCourse(code)}
-                          aria-label={`Bỏ môn ${code}`}
-                          title="Bỏ môn này"
-                          className="btn btn-ghost btn-icon shrink-0 hover:text-[var(--error)]"
-                        >
-                          <X size={18} />
-                        </button>
-                      </div>
+                      )}
                     </li>
                   );
                 })}
@@ -419,6 +703,53 @@ export function SetupView({ onOpenCourseDetail }: SetupViewProps) {
             }`}
             aria-live="polite"
           >
+            {selectedCourses.length > 0 && dataset && !datasetLoading && (() => {
+              let rawTotal = 0;
+              let availTotal = 0;
+              for (const c of selectedCourses) {
+                const inf = dataset.courses[c];
+                const t = inf?.mainUnits.length ?? 0;
+                const rem = courseCandidateCounts[c];
+                rawTotal += t;
+                availTotal += typeof rem === 'number' ? rem : t;
+              }
+              return (
+                <div className="px-5 py-2.5 border-t border-[var(--border)] bg-[var(--background)]/60 flex flex-wrap items-center gap-1.5 text-xs tabular-nums">
+                  <span className="font-semibold text-[var(--foreground)] mr-1">
+                    Tổng số lớp: {availTotal === rawTotal ? `${rawTotal} lớp` : `${availTotal}/${rawTotal} lớp phù hợp`}
+                  </span>
+                  {selectedCourses.map((code) => {
+                    const inf = dataset.courses[code];
+                    const t = inf?.mainUnits.length ?? 0;
+                    const rem = courseCandidateCounts[code];
+                    const av = typeof rem === 'number' ? rem : t;
+                    const isExp = Boolean(expandedCourses[code]);
+                    return (
+                      <button
+                        key={code}
+                        type="button"
+                        onClick={() =>
+                          setExpandedCourses((prev) => ({ ...prev, [code]: !prev[code] }))
+                        }
+                        title={`Bấm để ${isExp ? 'thu gọn' : 'xem'} danh sách ${t} lớp của ${code}`}
+                        className={`chip cursor-pointer transition ${
+                          av === 0
+                            ? 'chip-error'
+                            : isExp
+                              ? 'chip-primary'
+                              : av <= 2
+                                ? 'chip-warning'
+                                : 'chip-neutral hover:border-[var(--primary)]'
+                        }`}
+                      >
+                        {code}: {av === t ? `${t} lớp` : `${av}/${t}`}
+                      </button>
+                    );
+                  })}
+                </div>
+              );
+            })()}
+
             {selectedCourses.length === 0 ? (
               <>
                 <p className="m-0 text-sm text-[var(--muted-foreground)]">Thêm ít nhất 1 môn để bắt đầu xếp lịch.</p>
@@ -510,29 +841,31 @@ export function SetupView({ onOpenCourseDetail }: SetupViewProps) {
             <h2 className="m-0 text-[17px] font-bold">Mong muốn của bạn</h2>
 
             {/* Programs */}
-            <div>
-              <div className="text-sm font-semibold mb-2.5">Chương trình đào tạo</div>
-              <div className="flex flex-wrap gap-2">
-                {[{ key: '__all', label: 'Tất cả' }, ...programs.map((p) => ({ key: p, label: p }))].map(({ key, label }) => {
-                  const active = key === '__all' ? constraints.programs.length === 0 : constraints.programs.includes(key);
-                  return (
-                    <button
-                      key={key}
-                      type="button"
-                      aria-pressed={active}
-                      onClick={() => (key === '__all' ? updateConstraints({ programs: [] }, true) : toggleProgram(key))}
-                      className={`h-9 px-3.5 rounded-full border text-sm cursor-pointer transition ${
-                        active
-                          ? 'border-[var(--primary)] bg-[var(--primary)] text-[var(--primary-foreground)] font-medium'
-                          : 'border-[var(--border-strong)] bg-[var(--card)] text-[var(--foreground)] hover:bg-[var(--secondary)]'
-                      }`}
-                    >
-                      {label}
-                    </button>
-                  );
-                })}
+            {showPrograms && (
+              <div>
+                <div className="text-sm font-semibold mb-2.5">Chương trình đào tạo</div>
+                <div className="flex flex-wrap gap-2">
+                  {[{ key: '__all', label: 'Tất cả' }, ...programs.map((p) => ({ key: p, label: p }))].map(({ key, label }) => {
+                    const active = key === '__all' ? constraints.programs.length === 0 : constraints.programs.includes(key);
+                    return (
+                      <button
+                        key={key}
+                        type="button"
+                        aria-pressed={active}
+                        onClick={() => (key === '__all' ? updateConstraints({ programs: [] }, true) : toggleProgram(key))}
+                        className={`h-9 px-3.5 rounded-full border text-sm cursor-pointer transition ${
+                          active
+                            ? 'border-[var(--primary)] bg-[var(--primary)] text-[var(--primary-foreground)] font-medium'
+                            : 'border-[var(--border-strong)] bg-[var(--card)] text-[var(--foreground)] hover:bg-[var(--secondary)]'
+                        }`}
+                      >
+                        {label}
+                      </button>
+                    );
+                  })}
+                </div>
               </div>
-            </div>
+            )}
 
             {/* Time matrix grid */}
             <TimeMatrixGrid />
@@ -624,7 +957,6 @@ export function SetupView({ onOpenCourseDetail }: SetupViewProps) {
                 <input
                   id="friend-input"
                   type="text"
-                  inputMode="numeric"
                   value={friendDraft}
                   onChange={(e) => {
                     const v = e.target.value;
@@ -640,7 +972,13 @@ export function SetupView({ onOpenCourseDetail }: SetupViewProps) {
                       removeFriendId(constraints.friendClassIds[constraints.friendClassIds.length - 1]);
                     }
                   }}
-                  placeholder={constraints.friendClassIds.length ? 'Thêm mã…' : 'VD: 159908 rồi Enter'}
+                  placeholder={
+                    constraints.friendClassIds.length
+                      ? 'Thêm mã…'
+                      : sampleFriendClassId
+                        ? `VD: ${sampleFriendClassId} rồi Enter`
+                        : 'Nhập mã lớp rồi Enter'
+                  }
                   className="flex-1 min-w-[120px] h-8 px-1 bg-transparent border-none outline-none text-sm text-[var(--foreground)] placeholder:text-[var(--placeholder)]"
                 />
               </div>
@@ -705,8 +1043,17 @@ export function SetupView({ onOpenCourseDetail }: SetupViewProps) {
                         className="field"
                       >
                         <option value={0}>Giờ nào cũng được</option>
-                        <option value={555}>{formatMinutes(555)} (tránh kíp 1)</option>
-                        <option value={720}>{formatMinutes(720)} (chỉ học chiều)</option>
+                        <option value={schoolMeta.secondMorningStartMin}>
+                          {formatMinutes(schoolMeta.secondMorningStartMin)} (tránh {schoolMeta.earlySlotLabel})
+                        </option>
+                        <option value={schoolMeta.afternoonStartMin}>
+                          {formatMinutes(schoolMeta.afternoonStartMin)} (chỉ học chiều)
+                        </option>
+                        {!minStartPresets.includes(constraints.minStartMin) && (
+                          <option value={constraints.minStartMin}>
+                            Sau {formatMinutes(constraints.minStartMin)}
+                          </option>
+                        )}
                       </select>
                     </label>
                     <label className="flex flex-col gap-1.5">
@@ -716,11 +1063,11 @@ export function SetupView({ onOpenCourseDetail }: SetupViewProps) {
                         onChange={(e) => updateConstraints({ maxEndMin: Number(e.target.value) })}
                         className="field"
                       >
-                        <option value={900}>{formatMinutes(900)}</option>
-                        <option value={1049}>Trước 17:30 (bỏ ca 17:30)</option>
-                        <option value={1050}>{formatMinutes(1050)}</option>
+                        <option value={earlyAfternoonEnd}>{formatMinutes(earlyAfternoonEnd)}</option>
+                        <option value={beforeLastEnd}>Trước {formatMinutes(atAfternoonEnd)} (bỏ ca cuối)</option>
+                        <option value={atAfternoonEnd}>{formatMinutes(atAfternoonEnd)}</option>
                         <option value={1440}>Giờ nào cũng được</option>
-                        {![900, 1049, 1050, 1440].includes(constraints.maxEndMin) && (
+                        {!maxEndPresets.includes(constraints.maxEndMin) && (
                           <option value={constraints.maxEndMin}>
                             {constraints.maxEndMin % 60 === 59
                               ? `Trước ${formatMinutes(constraints.maxEndMin + 1)}`
@@ -732,25 +1079,31 @@ export function SetupView({ onOpenCourseDetail }: SetupViewProps) {
                   </div>
 
                   <div className="flex flex-col gap-3 border-t border-[var(--border)] pt-4">
-                    <label className="flex items-center justify-between gap-3">
-                      <span>Đợt mở lớp</span>
-                      <select
-                        value={constraints.wave}
-                        onChange={(e) => updateConstraints({ wave: e.target.value as 'ALL' | 'AB' | 'A' | 'B' })}
-                        className="field w-32"
-                      >
-                        <option value="ALL">Tất cả</option>
-                        <option value="AB">AB</option>
-                        <option value="A">A</option>
-                        <option value="B">B</option>
-                      </select>
-                    </label>
+                    {showWaves && (
+                      <label className="flex items-center justify-between gap-3">
+                        <span>Đợt mở lớp</span>
+                        <select
+                          value={constraints.wave}
+                          onChange={(e) => updateConstraints({ wave: e.target.value as 'ALL' | 'AB' | 'A' | 'B' })}
+                          className="field w-32"
+                        >
+                          <option value="ALL">Tất cả</option>
+                          <option value="AB">AB</option>
+                          <option value="A">A</option>
+                          <option value="B">B</option>
+                        </select>
+                      </label>
+                    )}
                     {[
-                      {
-                        label: `Ẩn lớp dành cho năm nhất${dataset?.cohortMax ? ` (K${dataset.cohortMax})` : ''}`,
-                        checked: constraints.hideFreshman,
-                        onChange: (v: boolean) => updateConstraints({ hideFreshman: v }),
-                      },
+                      ...(showFreshman
+                        ? [
+                            {
+                              label: `Ẩn lớp dành cho năm nhất${dataset?.cohortMax ? ` (K${dataset.cohortMax})` : ''}`,
+                              checked: constraints.hideFreshman,
+                              onChange: (v: boolean) => updateConstraints({ hideFreshman: v }),
+                            },
+                          ]
+                        : []),
                       {
                         label: 'Chỉ lấy lớp còn chỗ',
                         checked: constraints.onlyOpenSlots,
@@ -762,7 +1115,7 @@ export function SetupView({ onOpenCourseDetail }: SetupViewProps) {
                         onChange: (v: boolean) => updateConstraints({ allowAltWeeks: v }),
                       },
                       {
-                        label: 'Bắt buộc có ít nhất 40 phút nghỉ trưa',
+                        label: `Bắt buộc có ít nhất ${schoolMeta.lunchMinGapMin} phút nghỉ trưa`,
                         checked: constraints.requireLunchBreak,
                         onChange: (v: boolean) => updateConstraints({ requireLunchBreak: v }),
                       },
@@ -792,7 +1145,7 @@ export function SetupView({ onOpenCourseDetail }: SetupViewProps) {
                       onKeyDown={(e) => {
                         if (e.key === 'Enter') applyExcludeInput();
                       }}
-                      placeholder="VD: TC, D9"
+                      placeholder={sampleBuildings ? `VD: ${sampleBuildings}` : 'VD: tên tòa nhà, giảng viên'}
                       className="field"
                     />
                   </div>
@@ -803,6 +1156,7 @@ export function SetupView({ onOpenCourseDetail }: SetupViewProps) {
 
         </aside>
       </div>
+      <CourseCatalogModal open={catalogOpen} onClose={() => setCatalogOpen(false)} />
     </main>
   );
 }

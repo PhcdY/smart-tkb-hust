@@ -12,10 +12,10 @@ export function normalizeForNlp(raw: string): string {
   let s = normalizeVi(raw);
   // Keep punctuation needed for sentence/clause splitting & time ranges, normalize dashes
   s = s.replace(/[–—]/g, '-');
-  // Split glued tokens: t2k1 -> t2 k1, thu6 -> thu 6, kip1 -> kip 1
+  // Split glued tokens: t2k1 -> t2 k1, thu6 -> thu 6, kip1 -> kip 1, ca1 -> ca 1, slot1 -> slot 1
   s = s.replace(/\b(t[2-7])(k[1-5])\b/g, '$1 $2');
   s = s.replace(/\b(thu)(\d)\b/g, '$1 $2');
-  s = s.replace(/\b(kip)(\d)\b/g, '$1 $2');
+  s = s.replace(/\b(kip|ca|slot)([1-6])\b/g, '$1 $2');
   // Normalize "5 rưỡi" -> "5r"
   s = s.replace(/\b(\d{1,2})\s+ruoi\b/g, '$1r');
   // Token-level teencode replacement

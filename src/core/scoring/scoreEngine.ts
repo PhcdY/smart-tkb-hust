@@ -3,6 +3,7 @@ import type {
   RankedSchedule,
   ScheduleMetrics,
   ScheduleUnit,
+  SchoolScheduleMeta,
   ScoreBreakdown,
   Session,
   SortCriterionKey,
@@ -12,6 +13,7 @@ import type {
   TimeMatrix,
 } from '../types';
 import { formatMinutes } from '../parser/weekTimeParser';
+import { HUST_SCHEDULE_META } from '../schoolMeta';
 import {
   analyzeMatrixSoftModes,
   classifyOrphanAndRareDaysFromCompact,
@@ -63,14 +65,17 @@ const fmtFreeDays = (activeDays: number[]) => {
   return free.length > 0 ? `nghỉ ${fmtDays(free)}` : 'đi đủ T2–T7';
 };
 
-export const SORT_CRITERIA: SortCriterionDef[] = [
+export function getSortCriteria(schoolMeta: SchoolScheduleMeta = HUST_SCHEDULE_META): SortCriterionDef[] {
+  const earlyLabel = schoolMeta.earlySlotLabel;
+  const earlyTime = formatMinutes(schoolMeta.earlyStartMin);
+  return [
   // Giờ giấc
   {
     key: 'sleepIn',
     group: 'time',
-    label: 'Né kíp 1 (06:45)',
+    label: `Né ${earlyLabel} (${earlyTime})`,
     desc: 'Ít buổi phải dậy sớm',
-    measure: (m) => (m.kip1Count > 0 ? `${m.kip1Count} buổi kíp 1` : 'Không có'),
+    measure: (m) => (m.kip1Count > 0 ? `${m.kip1Count} buổi ${earlyLabel}` : 'Không có'),
   },
   {
     key: 'finishEarly',
@@ -126,7 +131,7 @@ export const SORT_CRITERIA: SortCriterionDef[] = [
     key: 'lunchBreak',
     group: 'health',
     label: 'Đủ nghỉ trưa',
-    desc: 'Có ít nhất 40 phút ăn trưa',
+    desc: `Có ít nhất ${schoolMeta.lunchMinGapMin} phút ăn trưa`,
     measure: (m) => (m.hasLunchIssue ? 'Có ngày sát giờ trưa' : 'Đủ'),
   },
   {
@@ -168,7 +173,10 @@ export const SORT_CRITERIA: SortCriterionDef[] = [
     desc: 'Lớp còn nhiều chỗ trống',
     measure: (m) => `Trung bình còn ${m.openSlotAvgPct}% chỗ`,
   },
-];
+  ];
+}
+
+export const SORT_CRITERIA: SortCriterionDef[] = getSortCriteria(HUST_SCHEDULE_META);
 
 export const SORT_PRESETS: SortPreset[] = [
   {
@@ -435,6 +443,7 @@ export interface EvaluateOptions {
   lite?: boolean;
   timeMatrix?: TimeMatrix;
   orphanMaxPeriods?: number;
+  schoolMeta?: SchoolScheduleMeta;
 }
 
 /**
@@ -449,6 +458,7 @@ export function evaluateSchedule(
   const lite = typeof opts === 'boolean' ? opts : Boolean(opts.lite);
   const timeMatrix = typeof opts === 'boolean' ? undefined : opts.timeMatrix;
   const orphanMaxPeriods = typeof opts === 'boolean' ? 3 : (opts.orphanMaxPeriods ?? 3);
+  const meta = (typeof opts === 'boolean' ? undefined : opts.schoolMeta) ?? HUST_SCHEDULE_META;
   const { hasAvoid, hasPrefer } = analyzeMatrixSoftModes(timeMatrix);
   const hasSoftMatrix = hasAvoid || hasPrefer;
 
@@ -484,13 +494,13 @@ export function evaluateSchedule(
 
     for (const s of u.sessions) {
       totalSessions++;
-      if (s.startMin <= 420) kip1Count++; // <= 07:00
+      if (s.startMin <= meta.earlyCutoffMin) kip1Count++;
       startMinSum += s.startMin;
       if (s.shift === 'afternoon' || s.shift === 'evening') afternoonCount++;
       if (s.endMin > latestEndMin) latestEndMin = s.endMin;
 
       if (hasSoftMatrix) {
-        const mv = sessionMatrixValue(s, timeMatrix);
+        const mv = sessionMatrixValue(s, timeMatrix, meta.slotRanges);
         if (mv === -1) matrixAvoid++;
         else if (mv === 1) matrixPrefer++;
       }
@@ -526,10 +536,11 @@ export function evaluateSchedule(
       const gap = b.startMin - a.endMin;
       if (gap < 0) continue;
 
-      // Check lunch transition (morning session ending >= 11:30 into afternoon <= 12:50)
-      const isLunchCross = a.endMin >= 680 && a.endMin <= 760 && b.startMin >= 720 && b.startMin <= 810;
+      // Check lunch transition using per-school morning/afternoon bounds
+      const [mFloor, mCeil, aFloor, aCeil] = meta.lunchCrossBounds;
+      const isLunchCross = a.endMin >= mFloor && a.endMin <= mCeil && b.startMin >= aFloor && b.startMin <= aCeil;
       if (isLunchCross) {
-        if (gap < 40) tightLunchCount++;
+        if (gap < meta.lunchMinGapMin) tightLunchCount++;
         if (gap > 90) totalGapMin += gap - 60;
       } else if (gap > 20) {
         totalGapMin += gap;
@@ -562,7 +573,9 @@ export function evaluateSchedule(
   const fewDays = days <= 1 ? 100 : clampScore(100 - (days - 2) * 18);
   const avgStart = totalSessions ? startMinSum / totalSessions : 540;
   const sleepIn = clampScore(100 - kip1Count * 24 + Math.max(0, (avgStart - 540) / 10));
-  const finishEarly = clampScore(100 - (Math.max(0, latestEndMin - 705) / 345) * 45 - (afternoonCount / Math.max(1, totalSessions)) * 55);
+  const morningRef = meta.lunchWindow[0];
+  const finishSpan = Math.max(180, meta.afternoonEndMin - morningRef);
+  const finishEarly = clampScore(100 - (Math.max(0, latestEndMin - morningRef) / finishSpan) * 45 - (afternoonCount / Math.max(1, totalSessions)) * 55);
   const preferAfternoon = clampScore((afternoonCount / Math.max(1, totalSessions)) * 100);
   const minGaps = clampScore(100 - (totalGapMin / 60) * 18);
   const lunchBreak = clampScore(100 - tightLunchCount * 45);
@@ -664,31 +677,35 @@ export function rerankSchedules(
   return updated;
 }
 
-export function analyzeSchedule(s: RankedSchedule): { pros: string[]; warnings: string[] } {
+export function analyzeSchedule(
+  s: RankedSchedule,
+  schoolMeta: SchoolScheduleMeta = HUST_SCHEDULE_META
+): { pros: string[]; warnings: string[] } {
   const m = s.metrics;
   const pros: string[] = [];
   const warnings: string[] = [];
   const dayNames = m.activeDays.map((d) => (d === 8 ? 'CN' : `Thứ ${d}`)).join(', ');
+  const earlyTime = formatMinutes(schoolMeta.earlyStartMin);
 
   if (m.days <= 3) {
     pros.push(`Chỉ đi học ${m.days} ngày mỗi tuần (${dayNames}).`);
   }
   if (m.kip1Count === 0) {
-    pros.push('Không có buổi học kíp 1 lúc 06:45.');
+    pros.push(`Không có buổi học ${schoolMeta.earlySlotLabel} lúc ${earlyTime}.`);
   } else if (m.kip1Count >= 2) {
-    warnings.push(`Có ${m.kip1Count} buổi bắt đầu sớm (kíp 1 lúc 06:45).`);
+    warnings.push(`Có ${m.kip1Count} buổi bắt đầu sớm (${schoolMeta.earlySlotLabel} lúc ${earlyTime}).`);
   }
 
-  if (m.latestEndMin <= 710) {
+  if (m.latestEndMin <= schoolMeta.lunchWindow[0] + 5) {
     pros.push('Tất cả buổi học đều kết thúc trước trưa.');
-  } else if (m.latestEndMin > 1050) {
+  } else if (m.latestEndMin > schoolMeta.afternoonEndMin) {
     warnings.push(`Có buổi học muộn đến ${formatMinutes(m.latestEndMin)}.`);
   }
 
   if (!m.hasLunchIssue) {
     pros.push('Đủ thời gian nghỉ trưa ở các ngày học.');
   } else {
-    warnings.push('Có ngày học kẹp sát giờ nghỉ trưa (dưới 40 phút).');
+    warnings.push(`Có ngày học kẹp sát giờ nghỉ trưa (dưới ${schoolMeta.lunchMinGapMin} phút).`);
   }
 
   if (m.totalGapMin <= 60) {
